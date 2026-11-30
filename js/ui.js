@@ -48,7 +48,11 @@ async function boot() {
     if (what?.type === "incoming") return notifyIncoming(what.chats);
     if (what?.type === "error") return toast(friendly(what.error));
     if (view.name === "home" || (view.name === "info" && what === "chats")) render();
-    if (view.name === "chat" && (what === "staff" || what === "chats")) drawChatHeader();
+    if (view.name === "chat") {
+      // A new chat may not be in the list yet when it opens; draw it as soon as it arrives.
+      if (!document.getElementById("tx")) render();
+      else if (what === "staff" || what === "chats") drawChatHeader();
+    }
   });
 }
 
