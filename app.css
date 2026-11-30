@@ -49,14 +49,19 @@ input[type=text], input[type=password], input[type=tel], select { width:100%; pa
 .sect { padding:10px 14px 4px; font-size:13px; font-weight:700; color:var(--g); text-transform:uppercase; }
 .offline { background:#fff3cd; color:#7a5c00; text-align:center; font-size:13px; padding:4px; }
 #toast { position:fixed; left:50%; bottom:90px; transform:translateX(-50%); background:#333; color:#fff; padding:10px 16px; border-radius:20px; font-size:14px; z-index:9; max-width:90%; }
+[hidden] { display:none !important; }  /* the recording bar only shows while recording */
 .compose.rec { align-items:center; }
-.compose .rt { flex:1; color:#c0392b; font-weight:600; }
-.compose .x { background:#e9efe9; color:#555; }
-.rdot { animation: blink 1s infinite; }
-@keyframes blink { 50% { opacity:.2; } }
+.compose .rt { flex:1; display:flex; align-items:center; gap:8px; background:#fff; border-radius:20px; padding:10px 14px; color:#333; font-size:15px; }
+.compose .rt #rtm { font-variant-numeric:tabular-nums; font-weight:600; }
+.compose .x { background:#fff; color:#888; font-size:18px; }
+.rdot { width:10px; height:10px; border-radius:50%; background:#e53935; display:inline-block; animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 0%,100% { transform:scale(1); opacity:1; } 50% { transform:scale(.7); opacity:.6; } }
 .b audio { width:230px; max-width:100%; height:40px; display:block; }
 .tk { color:var(--mut); } .tk.rd { color:#34b7f1; font-weight:700; }
 .mact { align-self:center; margin:2px 0 6px; }
 .mact button { border:0; border-radius:16px; padding:6px 14px; background:#fff; color:var(--g); font-weight:700; box-shadow:0 1px 3px #0002; }
 .task.late { background:#fdf0ef; } .task.late .small { color:var(--red); font-weight:600; }
 .task.done > div > div:first-child { text-decoration:line-through; color:var(--mut); }
+.chips { display:flex; gap:6px; overflow-x:auto; padding:10px 14px 2px; }
+.chips button { flex:none; border:1px solid #cfe0d4; background:#fff; color:var(--g); border-radius:16px; padding:6px 12px; font:inherit; font-size:14px; }
+.chips button.on { background:var(--g2); color:#fff; border-color:var(--g2); }

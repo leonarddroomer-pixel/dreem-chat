@@ -9,6 +9,7 @@ service cloud.firestore {
     function staffDoc() { return /databases/$(db)/documents/staff/$(request.auth.uid); }
     function active() { return signedIn() && exists(staffDoc()) && get(staffDoc()).data.active == true; }
     function isOwner() { return active() && get(staffDoc()).data.role == 'owner'; }
+    function isManager() { return active() && get(staffDoc()).data.role in ['owner', 'manager']; }
     function canGroup() { return active() && (get(staffDoc()).data.canCreateGroups == true || isOwner()); }
     // First-run batch that creates the owner (only possible while no setup doc exists).
     function setupBatch() {
@@ -48,7 +49,7 @@ service cloud.firestore {
 
     // To-do tasks: visible to the person who made it and the person it is for; owner sees all.
     match /tasks/{taskId} {
-      allow read: if isOwner() || (active() && request.auth.uid in resource.data.people);
+      allow read: if isManager() || (active() && request.auth.uid in resource.data.people);
       allow create: if active()
         && request.resource.data.createdBy == request.auth.uid
         && request.auth.uid in request.resource.data.people
@@ -57,8 +58,16 @@ service cloud.firestore {
         && request.resource.data.text.size() <= 500;
       allow update: if isOwner()
         || (active() && request.auth.uid in resource.data.people
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'doneAt', 'doneBy', 'due']));
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'doneAt', 'doneBy', 'due', 'listId']));
       allow delete: if isOwner() || (active() && resource.data.createdBy == request.auth.uid);
+    }
+
+    // Named to-do lists: everyone can see them; the owner and people allowed to create groups can make them.
+    match /lists/{listId} {
+      allow read: if active();
+      allow create: if canGroup() && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.name is string && request.resource.data.name.size() <= 60;
+      allow update, delete: if isOwner();
     }
 
     match /chats/{chatId} {
