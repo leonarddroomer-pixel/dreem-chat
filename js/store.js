@@ -1,0 +1,223 @@
+// App logic for dreem Team Chat: auth, staff, chats, messages.
+// No DOM code here, so the same module can be reused in a native (Capacitor) build.
+import { firebaseConfig, STAFF_EMAIL_DOMAIN, DEFAULT_COMPANIES } from "./config.js";
+import { initializeApp, deleteApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
+import {
+  getAuth, connectAuthEmulator, signInWithEmailAndPassword, createUserWithEmailAndPassword,
+  signOut, onAuthStateChanged, updatePassword, setPersistence, browserLocalPersistence
+} from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
+import {
+  initializeFirestore, connectFirestoreEmulator, persistentLocalCache, persistentMultipleTabManager,
+  doc, getDoc, setDoc, updateDoc, collection, query, where, orderBy, limit,
+  onSnapshot, serverTimestamp, writeBatch, arrayUnion, arrayRemove, getDocs, startAfter
+} from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
+
+// Developer testing only: open the app with ?emu=1 to use local Firebase emulators.
+const EMU = new URLSearchParams(location.search).has("emu") && /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+export const app = initializeApp(firebaseConfig);
+export const auth = getAuth(app);
+setPersistence(auth, browserLocalPersistence).catch(() => {});
+export const db = initializeFirestore(app, EMU ? {} : {
+  localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
+});
+if (EMU) { connectAuthEmulator(auth, "http://127.0.0.1:9099", { disableWarnings: true }); connectFirestoreEmulator(db, "127.0.0.1", 8080); }
+
+const TS = { serverTimestamps: "estimate" };
+export const state = { user: null, me: null, staff: {}, chats: [], prefs: { lastRead: {} } };
+const subs = [];
+const listeners = new Set();
+export function onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }
+function emit(what) { listeners.forEach(fn => fn(what)); }
+
+export const emailFor = staffId => `${String(staffId).trim().toLowerCase()}@${STAFF_EMAIL_DOMAIN}`;
+const cleanId = s => String(s || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
+export const isOwner = () => state.me?.role === "owner";
+export const canCreateGroups = () => isOwner() || !!state.me?.canCreateGroups;
+
+// ---------- setup and sign-in ----------
+export async function isSetUp() {
+  const s = await getDoc(doc(db, "meta", "setup"));
+  return s.exists();
+}
+
+export async function loginNames() {
+  const snap = await getDocs(collection(db, "loginNames"));
+  return snap.docs.map(d => ({ staffId: d.id, ...d.data() }))
+    .filter(x => x.active !== false).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export async function setupOwner({ name, staffId, pin }) {
+  staffId = cleanId(staffId);
+  if (!name || !staffId || !/^\d{6}$/.test(pin)) throw new Error("Name, staff ID and a 6-digit PIN are needed.");
+  const cred = await createUserWithEmailAndPassword(auth, emailFor(staffId), pin);
+  const uid = cred.user.uid;
+  const b = writeBatch(db);
+  b.set(doc(db, "meta", "setup"), { ownerUid: uid, at: serverTimestamp() });
+  DEFAULT_COMPANIES.forEach(c => b.set(doc(db, "companies", c.id), { name: c.name, addons: {}, createdAt: serverTimestamp() }));
+  b.set(doc(db, "staff", uid), {
+    name, staffId, role: "owner", canCreateGroups: true, active: true,
+    companyIds: DEFAULT_COMPANIES.map(c => c.id), siteId: null, createdAt: serverTimestamp()
+  });
+  b.set(doc(db, "loginNames", staffId), { name, active: true });
+  await b.commit();
+}
+
+export async function signIn(staffId, pin) {
+  await signInWithEmailAndPassword(auth, emailFor(cleanId(staffId)), pin);
+}
+export async function signOutNow() { stopAll(); await signOut(auth); }
+export async function changeMyPin(pin) {
+  if (!/^\d{6}$/.test(pin)) throw new Error("PIN must be 6 digits.");
+  await updatePassword(auth.currentUser, pin);
+}
+
+export function watchAuth(cb) {
+  return onAuthStateChanged(auth, async user => {
+    stopAll();
+    state.user = user; state.me = null; state.chats = []; state.staff = {};
+    if (!user) return cb(null);
+    let meSnap;
+    try { meSnap = await getDoc(doc(db, "staff", user.uid)); } catch (e) { return cb({ error: e }); }
+    if (!meSnap.exists() || meSnap.data().active === false) { await signOut(auth); return cb({ error: new Error("This account is not active.") }); }
+    state.me = { uid: user.uid, ...meSnap.data() };
+    startAll();
+    cb(state.me);
+  });
+}
+
+function stopAll() { while (subs.length) { try { subs.pop()(); } catch (e) {} } }
+
+function startAll() {
+  const uid = state.user.uid;
+  subs.push(onSnapshot(doc(db, "staff", uid), s => { if (s.exists()) { state.me = { uid, ...s.data() }; emit("me"); } }));
+  subs.push(onSnapshot(collection(db, "staff"), snap => {
+    state.staff = {}; snap.forEach(d => state.staff[d.id] = { uid: d.id, ...d.data() }); emit("staff");
+  }));
+  subs.push(onSnapshot(doc(db, "prefs", uid), s => { state.prefs = s.exists() ? s.data() : { lastRead: {} }; state.prefs.lastRead ||= {}; emit("prefs"); }));
+  const q = isOwner() ? query(collection(db, "chats")) : query(collection(db, "chats"), where("members", "array-contains", uid));
+  subs.push(onSnapshot(q, TSsnap => {
+    const prev = new Map(state.chats.map(c => [c.id, c.lastAt]));
+    state.chats = TSsnap.docs.map(d => ({ id: d.id, ...d.data(TS) }))
+      .sort((a, b) => (tsMs(b.lastAt) || tsMs(b.createdAt)) - (tsMs(a.lastAt) || tsMs(a.createdAt)));
+    const fresh = state.chats.filter(c => prev.size && tsMs(c.lastAt) > tsMs(prev.get(c.id)) && c.lastFrom !== uid);
+    emit("chats");
+    if (fresh.length) emit({ type: "incoming", chats: fresh });
+  }));
+}
+
+export const tsMs = t => (t && t.toMillis ? t.toMillis() : t instanceof Date ? t.getTime() : 0);
+
+// ---------- chats ----------
+export function chatTitle(c) {
+  if (c.type === "direct") {
+    const other = c.members.find(m => m !== state.user.uid) || state.user.uid;
+    return state.staff[other]?.name || "Direct chat";
+  }
+  return c.name || "Group";
+}
+export const isUnread = c => c.lastAt && c.lastFrom !== state.user.uid && tsMs(c.lastAt) > (state.prefs.lastRead?.[c.id] || 0);
+export const isChatAdmin = c => isOwner() || (c.admins || []).includes(state.user.uid);
+
+export async function markRead(chatId) {
+  await setDoc(doc(db, "prefs", state.user.uid), { lastRead: { [chatId]: Date.now() } }, { merge: true });
+}
+
+export async function openDirect(otherUid) {
+  const uid = state.user.uid;
+  const id = "dm_" + [uid, otherUid].sort().join("_");
+  const ref = doc(db, "chats", id);
+  const existing = state.chats.find(c => c.id === id);
+  if (!existing) {
+    const other = state.staff[otherUid];
+    const companyId = (state.me.companyIds || []).find(c => (other?.companyIds || []).includes(c)) || state.me.companyIds?.[0] || null;
+    await setDoc(ref, {
+      type: "direct", members: [uid, otherUid].sort(), admins: [], companyId, siteId: null,
+      createdBy: uid, createdAt: serverTimestamp(), lastAt: null, lastText: "", lastFrom: null
+    }, { merge: true });
+  }
+  return id;
+}
+
+export async function createGroup({ name, companyId, memberUids, adminUids }) {
+  if (!canCreateGroups()) throw new Error("You are not allowed to create groups.");
+  const uid = state.user.uid;
+  const members = [...new Set([uid, ...memberUids])];
+  const admins = [...new Set([uid, ...(adminUids || [])])].filter(a => members.includes(a));
+  const ref = doc(collection(db, "chats"));
+  await setDoc(ref, {
+    type: "group", name: name.trim(), members, admins, companyId, siteId: null,
+    createdBy: uid, createdAt: serverTimestamp(), lastAt: null, lastText: "", lastFrom: null
+  });
+  return ref.id;
+}
+export const renameGroup = (id, name) => updateDoc(doc(db, "chats", id), { name: name.trim() });
+export const addMember = (id, u) => updateDoc(doc(db, "chats", id), { members: arrayUnion(u) });
+export const removeMember = (id, u) => updateDoc(doc(db, "chats", id), { members: arrayRemove(u), admins: arrayRemove(u) });
+export const makeAdmin = (id, u) => updateDoc(doc(db, "chats", id), { admins: arrayUnion(u) });
+export const removeAdmin = (id, u) => updateDoc(doc(db, "chats", id), { admins: arrayRemove(u) });
+
+// ---------- messages ----------
+const PAGE = 40;
+export function watchMessages(chatId, cb) {
+  const q = query(collection(db, "chats", chatId, "messages"), orderBy("at", "desc"), limit(PAGE));
+  return onSnapshot(q, { includeMetadataChanges: true }, snap => {
+    cb(snap.docs.map(d => ({ id: d.id, pending: d.metadata.hasPendingWrites, ...d.data(TS) })).reverse(), snap.docs[snap.docs.length - 1] || null);
+  });
+}
+export async function olderMessages(chatId, cursor) {
+  if (!cursor) return { list: [], cursor: null };
+  const q = query(collection(db, "chats", chatId, "messages"), orderBy("at", "desc"), startAfter(cursor), limit(PAGE));
+  const snap = await getDocs(q);
+  return { list: snap.docs.map(d => ({ id: d.id, ...d.data(TS) })).reverse(), cursor: snap.docs[snap.docs.length - 1] || null };
+}
+export function sendText(chat, text) {
+  text = text.trim();
+  if (!text) return;
+  const uid = state.user.uid;
+  const b = writeBatch(db);
+  b.set(doc(collection(db, "chats", chat.id, "messages")), {
+    from: uid, text: text.slice(0, 4000), type: "text", at: serverTimestamp(),
+    companyId: chat.companyId || null, siteId: chat.siteId || null
+  });
+  b.update(doc(db, "chats", chat.id), { lastText: text.slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
+  // Not awaited: Firestore shows it at once and sends when there is signal.
+  b.commit().catch(e => emit({ type: "error", error: e }));
+  markRead(chat.id).catch(() => {});
+}
+
+// ---------- staff admin (owner) ----------
+export async function addStaff({ name, staffId, pin, companyIds, role, canCreateGroups }) {
+  if (!isOwner()) throw new Error("Only the owner can add staff.");
+  staffId = cleanId(staffId);
+  if (!name || !staffId || !/^\d{6}$/.test(pin)) throw new Error("Name, staff ID and a 6-digit PIN are needed.");
+  // A second app instance creates the login without signing the owner out.
+  const tmp = initializeApp(firebaseConfig, "tmp-" + Date.now());
+  let uid;
+  try {
+    const tmpAuth = getAuth(tmp);
+    if (EMU) connectAuthEmulator(tmpAuth, "http://127.0.0.1:9099", { disableWarnings: true });
+    const cred = await createUserWithEmailAndPassword(tmpAuth, emailFor(staffId), pin);
+    uid = cred.user.uid;
+  } finally { await deleteApp(tmp).catch(() => {}); }
+  const b = writeBatch(db);
+  b.set(doc(db, "staff", uid), {
+    name: name.trim(), staffId, role: role || "member", canCreateGroups: !!canCreateGroups,
+    active: true, companyIds, siteId: null, createdAt: serverTimestamp()
+  });
+  b.set(doc(db, "loginNames", staffId), { name: name.trim(), active: true });
+  await b.commit();
+  return uid;
+}
+export async function updateStaff(uid, patch) {
+  const b = writeBatch(db);
+  b.update(doc(db, "staff", uid), patch);
+  const s = state.staff[uid];
+  if (s && ("active" in patch || "name" in patch)) {
+    b.set(doc(db, "loginNames", s.staffId), { name: patch.name ?? s.name, active: patch.active ?? s.active }, { merge: true });
+  }
+  await b.commit();
+}
+export async function companies() {
+  const snap = await getDocs(collection(db, "companies"));
+  return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+}

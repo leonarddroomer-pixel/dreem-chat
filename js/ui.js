@@ -1,0 +1,318 @@
+// Screens for dreem Chat. Logic lives in store.js; this file only draws and handles taps.
+import * as S from "./store.js";
+
+const $app = document.getElementById("app");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const initials = n => String(n || "?").split(/\s+/).map(w => w[0]).join("").slice(0, 2).toUpperCase();
+const h = html => { $app.innerHTML = html; };
+let view = { name: "boot" };
+let unsubMsgs = null;
+
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), 3000);
+}
+function friendly(e) {
+  const c = e?.code || "";
+  if (c.includes("invalid-credential") || c.includes("wrong-password") || c.includes("user-not-found")) return "Wrong name or PIN.";
+  if (c.includes("email-already-in-use")) return "That staff ID is already in use.";
+  if (c.includes("network")) return "No signal. Try again when you are online.";
+  if (c.includes("permission-denied")) return "You are not allowed to do that.";
+  if (c.includes("too-many-requests")) return "Too many tries. Wait a few minutes.";
+  return e?.message || "Something went wrong.";
+}
+function when(ms) {
+  if (!ms) return "";
+  const d = new Date(ms), now = new Date();
+  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const y = new Date(now); y.setDate(now.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return "Yesterday";
+  return d.toLocaleDateString([], { day: "numeric", month: "short" });
+}
+const offlineBar = () => navigator.onLine ? "" : `<div class="offline">Offline – messages will send when signal returns</div>`;
+window.addEventListener("online", () => render()); window.addEventListener("offline", () => render());
+
+// ---------- start ----------
+async function boot() {
+  S.watchAuth(async me => {
+    if (unsubMsgs) { unsubMsgs(); unsubMsgs = null; }
+    if (me && !me.error) { view = { name: "home", tab: "chats" }; askNotify(); return render(); }
+    if (me?.error) toast(friendly(me.error));
+    let setUp = true;
+    try { setUp = await S.isSetUp(); } catch (e) { /* offline: assume set up */ }
+    view = setUp ? { name: "login" } : { name: "setup" };
+    render();
+  });
+  S.onChange(what => {
+    if (what?.type === "incoming") return notifyIncoming(what.chats);
+    if (what?.type === "error") return toast(friendly(what.error));
+    if (view.name === "home" || (view.name === "info" && what === "chats")) render();
+    if (view.name === "chat" && (what === "staff" || what === "chats")) drawChatHeader();
+  });
+}
+
+function render() {
+  ({ setup: drawSetup, login: drawLogin, home: drawHome, chat: drawChat, newGroup: drawNewGroup,
+     info: drawInfo, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe }[view.name] || (() => {}))();
+}
+function go(v) { if (unsubMsgs && v.name !== "chat") { unsubMsgs(); unsubMsgs = null; } view = v; render(); }
+window.addEventListener("popstate", () => { if (view.name !== "home" && S.state.me) go({ name: "home", tab: view.tab || "chats" }); });
+function push(v) { history.pushState({}, ""); go(v); }
+
+// ---------- first run: owner ----------
+function drawSetup() {
+  h(`<header><h1>Set up dreem Chat</h1></header><main class="pad">
+    <p>First-time setup. This makes you the <b>owner</b> (top-level admin) of the app.</p>
+    <label>Your name</label><input id="n" type="text" autocomplete="name">
+    <label>Staff ID (short, e.g. leonard)</label><input id="i" type="text" autocapitalize="none">
+    <label>6-digit PIN</label><input id="p" type="password" inputmode="numeric" maxlength="6">
+    <button class="btn" id="go">Create owner</button><div class="err" id="e"></div></main>`);
+  document.getElementById("go").onclick = async ev => {
+    ev.target.disabled = true;
+    try { await S.setupOwner({ name: val("n"), staffId: val("i"), pin: val("p") }); }
+    catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
+  };
+}
+const val = id => document.getElementById(id).value.trim();
+
+// ---------- sign in: pick name, enter PIN ----------
+async function drawLogin() {
+  h(`<header><h1>dreem Chat – sign in</h1></header>${offlineBar()}<main id="m"><div class="pad small">Loading names…</div></main>`);
+  let names = [];
+  try { names = await S.loginNames(); } catch (e) { document.getElementById("m").innerHTML = `<div class="pad err">${esc(friendly(e))}</div>`; return; }
+  document.getElementById("m").innerHTML = `<div class="sect">Tap your name</div>` +
+    names.map(x => `<div class="row" data-id="${esc(x.staffId)}" data-n="${esc(x.name)}"><div class="av">${esc(initials(x.name))}</div><div class="t"><div class="n">${esc(x.name)}</div></div></div>`).join("");
+  document.querySelectorAll("[data-id]").forEach(r => r.onclick = () => drawPin(r.dataset.id, r.dataset.n));
+}
+function drawPin(staffId, name) {
+  let pin = "";
+  h(`<header><button id="bk">←</button><h1>${esc(name)}</h1></header><main class="pad">
+    <div class="small" style="text-align:center">Enter your 6-digit PIN</div>
+    <div class="pin" id="pv">○○○○○○</div>
+    <div class="keys">${[1,2,3,4,5,6,7,8,9,"",0,"⌫"].map(k => `<button data-k="${k}">${k}</button>`).join("")}</div>
+    <div class="err" id="e" style="text-align:center"></div></main>`);
+  document.getElementById("bk").onclick = () => go({ name: "login" });
+  const show = () => document.getElementById("pv").textContent = "●".repeat(pin.length) + "○".repeat(6 - pin.length);
+  document.querySelectorAll("[data-k]").forEach(b => b.onclick = async () => {
+    const k = b.dataset.k;
+    if (k === "⌫") pin = pin.slice(0, -1); else if (k !== "" && pin.length < 6) pin += k;
+    show();
+    if (pin.length === 6) {
+      try { await S.signIn(staffId, pin); }
+      catch (e) { pin = ""; show(); document.getElementById("e").textContent = friendly(e); }
+    }
+  });
+}
+
+// ---------- home: chats / people / admin ----------
+function drawHome() {
+  const tab = view.tab || "chats", me = S.state.me;
+  const tabs = [["chats", "Chats"], ["people", "People"]].concat(S.isOwner() ? [["admin", "Admin"]] : []);
+  const unread = S.state.chats.filter(S.isUnread).length;
+  document.title = unread ? `(${unread}) dreem Chat` : "dreem Chat";
+  h(`<header><h1>dreem Chat</h1><button id="meBtn" title="Me">☰</button></header>
+    <div class="tabs">${tabs.map(([k, l]) => `<button data-t="${k}" class="${k === tab ? "on" : ""}">${l}${k === "chats" && unread ? ` (${unread})` : ""}</button>`).join("")}</div>
+    ${offlineBar()}<main id="m"></main>
+    ${tab === "chats" && S.canCreateGroups() ? `<button class="fab" id="fab" title="New group">＋</button>` : ""}`);
+  document.querySelectorAll("[data-t]").forEach(b => b.onclick = () => go({ name: "home", tab: b.dataset.t }));
+  document.getElementById("meBtn").onclick = () => push({ name: "me" });
+  const fab = document.getElementById("fab"); if (fab) fab.onclick = () => push({ name: "newGroup", tab });
+  const m = document.getElementById("m");
+  if (tab === "chats") {
+    m.innerHTML = S.state.chats.length ? S.state.chats.map(c => {
+      const un = S.isUnread(c), title = S.chatTitle(c);
+      const notMember = !c.members.includes(me.uid);
+      const last = c.lastText ? (c.lastFrom === me.uid ? "You: " : c.type === "group" ? (S.state.staff[c.lastFrom]?.name?.split(" ")[0] || "") + ": " : "") + c.lastText : (c.type === "group" ? "New group" : "New chat");
+      return `<div class="row ${un ? "unread" : ""}" data-c="${c.id}"><div class="av">${c.type === "group" ? "👥" : esc(initials(title))}</div>
+        <div class="t"><div class="n">${esc(title)}${notMember ? '<span class="tag">owner view</span>' : ""}</div><div class="s">${esc(last)}</div></div>
+        <div class="when">${when(S.tsMs(c.lastAt))}<br>${un ? '<span class="dot"></span>' : ""}</div></div>`;
+    }).join("") : `<div class="pad small">No chats yet. Go to <b>People</b> to message someone${S.canCreateGroups() ? ", or tap ＋ to make a group" : ""}.</div>`;
+    m.querySelectorAll("[data-c]").forEach(r => r.onclick = () => push({ name: "chat", id: r.dataset.c, tab }));
+  } else if (tab === "people") {
+    const people = Object.values(S.state.staff).filter(p => p.active && p.uid !== me.uid).sort((a, b) => a.name.localeCompare(b.name));
+    m.innerHTML = people.map(p => `<div class="row" data-u="${p.uid}"><div class="av">${esc(initials(p.name))}</div><div class="t"><div class="n">${esc(p.name)}</div><div class="s">${esc((p.companyIds || []).join(", "))}</div></div></div>`).join("") || `<div class="pad small">No other people yet.</div>`;
+    m.querySelectorAll("[data-u]").forEach(r => r.onclick = async () => {
+      try { const id = await S.openDirect(r.dataset.u); push({ name: "chat", id, tab: "chats" }); } catch (e) { toast(friendly(e)); }
+    });
+  } else if (tab === "admin") {
+    const all = Object.values(S.state.staff).sort((a, b) => a.name.localeCompare(b.name));
+    m.innerHTML = `<div class="pad"><button class="btn" id="add">Add a person</button></div><div class="sect">Staff (${all.length})</div>` +
+      all.map(p => `<div class="row" data-u="${p.uid}"><div class="av">${esc(initials(p.name))}</div><div class="t"><div class="n">${esc(p.name)}${p.active ? "" : '<span class="tag">inactive</span>'}</div>
+        <div class="s">${esc(p.staffId)} · ${esc(p.role)}${p.canCreateGroups ? " · can create groups" : ""} · ${esc((p.companyIds || []).join(", "))}</div></div></div>`).join("");
+    document.getElementById("add").onclick = () => push({ name: "addStaff", tab });
+    m.querySelectorAll("[data-u]").forEach(r => r.onclick = () => push({ name: "editStaff", uid: r.dataset.u, tab }));
+  }
+}
+
+// ---------- a chat ----------
+let cursor = null, older = [];
+function drawChat() {
+  const c = S.state.chats.find(x => x.id === view.id);
+  if (!c) { h(`<header><button id="bk">←</button><h1>Loading…</h1></header><main></main>`); document.getElementById("bk").onclick = () => history.back(); return; }
+  h(`<header><button id="bk">←</button><h1 id="ct"></h1>${c.type === "group" ? '<button id="inf" title="Group info">ⓘ</button>' : ""}</header>
+    ${offlineBar()}<div class="msgs" id="ms"></div>
+    <div class="compose"><textarea id="tx" rows="1" placeholder="Message"></textarea><button id="sd" title="Send">➤</button></div>`);
+  drawChatHeader();
+  document.getElementById("bk").onclick = () => history.back();
+  const inf = document.getElementById("inf"); if (inf) inf.onclick = () => push({ name: "info", id: c.id, tab: view.tab });
+  const tx = document.getElementById("tx");
+  const send = () => { const cur = S.state.chats.find(x => x.id === view.id); S.sendText(cur, tx.value); tx.value = ""; tx.style.height = ""; tx.focus(); };
+  document.getElementById("sd").onclick = send;
+  tx.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && window.matchMedia("(pointer:fine)").matches) { e.preventDefault(); send(); } });
+  tx.addEventListener("input", () => { tx.style.height = ""; tx.style.height = Math.min(tx.scrollHeight, 120) + "px"; });
+  older = []; cursor = null;
+  if (unsubMsgs) unsubMsgs();
+  unsubMsgs = S.watchMessages(c.id, (list, cur) => { if (!older.length) cursor = cur; drawMessages(list); S.markRead(c.id).catch(() => {}); });
+}
+function drawChatHeader() {
+  const c = S.state.chats.find(x => x.id === view.id), el = document.getElementById("ct");
+  if (c && el) el.textContent = S.chatTitle(c);
+}
+let lastList = [];
+function drawMessages(list) {
+  lastList = list;
+  const ms = document.getElementById("ms"); if (!ms) return;
+  const atBottom = ms.scrollHeight - ms.scrollTop - ms.clientHeight < 80;
+  const c = S.state.chats.find(x => x.id === view.id), me = S.state.me.uid;
+  let day = "", out = cursor ? `<button class="more" id="more">Load older messages</button>` : "";
+  for (const m of older.concat(list)) {
+    const ms_ = S.tsMs(m.at), d = ms_ ? new Date(ms_).toDateString() : day;
+    if (d !== day) { day = d; out += `<div class="day">${when(ms_) && /:/.test(when(ms_)) ? "Today" : when(ms_)}</div>`; }
+    const mine = m.from === me;
+    out += `<div class="b ${mine ? "me" : ""}">${!mine && c?.type === "group" ? `<div class="who">${esc(S.state.staff[m.from]?.name || "")}</div>` : ""}${esc(m.text)}
+      <div class="meta">${ms_ ? new Date(ms_).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""} ${mine ? (m.pending ? "🕓" : "✓") : ""}</div></div>`;
+  }
+  ms.innerHTML = out;
+  const more = document.getElementById("more");
+  if (more) more.onclick = async () => {
+    const r = await S.olderMessages(view.id, cursor); older = r.list.concat(older); cursor = r.cursor; const h0 = ms.scrollHeight; drawMessages(lastList); ms.scrollTop = ms.scrollHeight - h0;
+  };
+  if (atBottom || !drawMessages._done) ms.scrollTop = ms.scrollHeight;
+  drawMessages._done = true;
+}
+
+// ---------- new group ----------
+async function drawNewGroup() {
+  const me = S.state.me;
+  const comps = (await S.companies()).filter(c => S.isOwner() || (me.companyIds || []).includes(c.id));
+  const people = Object.values(S.state.staff).filter(p => p.active && p.uid !== me.uid).sort((a, b) => a.name.localeCompare(b.name));
+  h(`<header><button id="bk">←</button><h1>New group</h1></header><main>
+    <div class="pad"><label>Group name</label><input id="gn" type="text" placeholder="e.g. Packhouse QC">
+    <label>Business</label><select id="gc">${comps.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select></div>
+    <div class="sect">Members (tick) · Admin</div>
+    ${people.map(p => `<div class="check"><input type="checkbox" data-m="${p.uid}"><span style="flex:1">${esc(p.name)}</span><label class="small" style="margin:0"><input type="checkbox" data-a="${p.uid}"> admin</label></div>`).join("")}
+    <div class="pad"><button class="btn" id="mk">Create group</button><div class="err" id="e"></div></div></main>`);
+  document.getElementById("bk").onclick = () => history.back();
+  document.getElementById("mk").onclick = async ev => {
+    const name = val("gn"); if (!name) return (document.getElementById("e").textContent = "Give the group a name.");
+    const members = [...document.querySelectorAll("[data-m]:checked")].map(x => x.dataset.m);
+    const admins = [...document.querySelectorAll("[data-a]:checked")].map(x => x.dataset.a);
+    ev.target.disabled = true;
+    try { const id = await S.createGroup({ name, companyId: document.getElementById("gc").value, memberUids: members, adminUids: admins }); go({ name: "chat", id, tab: "chats" }); }
+    catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
+  };
+}
+
+// ---------- group info: members and admins ----------
+function drawInfo() {
+  const c = S.state.chats.find(x => x.id === view.id); if (!c) return history.back();
+  const canEdit = S.isChatAdmin(c), staff = S.state.staff;
+  const members = c.members.map(u => staff[u]).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
+  const others = Object.values(staff).filter(p => p.active && !c.members.includes(p.uid)).sort((a, b) => a.name.localeCompare(b.name));
+  h(`<header><button id="bk">←</button><h1>${esc(c.name)}</h1></header><main>
+    ${canEdit ? `<div class="pad"><label>Group name</label><input id="gn" type="text" value="${esc(c.name)}"><button class="btn sec" id="rn">Rename</button></div>` : ""}
+    <div class="sect">${members.length} members</div>
+    ${members.map(p => { const adm = (c.admins || []).includes(p.uid);
+      return `<div class="row"><div class="av">${esc(initials(p.name))}</div><div class="t"><div class="n">${esc(p.name)}${adm ? '<span class="tag">admin</span>' : ""}${p.role === "owner" ? '<span class="tag">owner</span>' : ""}</div></div>
+      ${canEdit && p.uid !== S.state.me.uid ? `<button class="btn sec" style="width:auto;margin:0;padding:6px 10px" data-adm="${p.uid}" data-on="${adm ? 1 : 0}">${adm ? "Remove admin" : "Make admin"}</button>
+      <button class="btn red" style="width:auto;margin:0;padding:6px 10px" data-rm="${p.uid}">Remove</button>` : ""}</div>`; }).join("")}
+    ${canEdit && others.length ? `<div class="sect">Add people</div>` + others.map(p => `<div class="row" data-add="${p.uid}"><div class="av">＋</div><div class="t"><div class="n">${esc(p.name)}</div></div></div>`).join("") : ""}
+    ${S.isOwner() ? `<div class="small pad">As owner you are admin of every group, even when you are not a member.</div>` : ""}</main>`);
+  document.getElementById("bk").onclick = () => history.back();
+  const act = async p => { try { await p; } catch (e) { toast(friendly(e)); } };
+  const rn = document.getElementById("rn"); if (rn) rn.onclick = () => act(S.renameGroup(c.id, val("gn"))).then(() => toast("Renamed"));
+  document.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => confirm("Remove from group?") && act(S.removeMember(c.id, b.dataset.rm)));
+  document.querySelectorAll("[data-adm]").forEach(b => b.onclick = () => act(b.dataset.on === "1" ? S.removeAdmin(c.id, b.dataset.adm) : S.makeAdmin(c.id, b.dataset.adm)));
+  document.querySelectorAll("[data-add]").forEach(b => b.onclick = () => act(S.addMember(c.id, b.dataset.add)));
+}
+
+// ---------- admin: add / edit staff ----------
+async function drawAddStaff() {
+  const comps = await S.companies();
+  h(`<header><button id="bk">←</button><h1>Add a person</h1></header><main class="pad">
+    <label>Name</label><input id="n" type="text">
+    <label>Staff ID (short, no spaces – used to sign in)</label><input id="i" type="text" autocapitalize="none">
+    <label>6-digit PIN</label><input id="p" type="tel" inputmode="numeric" maxlength="6">
+    <label>Business</label>${comps.map(c => `<div class="check" style="padding-left:0"><input type="checkbox" data-co="${c.id}" checked> ${esc(c.name)}</div>`).join("")}
+    <label>Role</label><select id="r"><option value="member">Member</option><option value="manager">Manager</option></select>
+    <div class="check" style="padding-left:0"><input type="checkbox" id="cg"> Can create groups</div>
+    <button class="btn" id="go">Add</button><div class="err" id="e"></div></main>`);
+  document.getElementById("bk").onclick = () => history.back();
+  document.getElementById("go").onclick = async ev => {
+    ev.target.disabled = true;
+    try {
+      await S.addStaff({ name: val("n"), staffId: val("i"), pin: val("p"), role: document.getElementById("r").value,
+        canCreateGroups: document.getElementById("cg").checked, companyIds: [...document.querySelectorAll("[data-co]:checked")].map(x => x.dataset.co) });
+      toast("Added. They can sign in now."); history.back();
+    } catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
+  };
+}
+async function drawEditStaff() {
+  const p = S.state.staff[view.uid]; if (!p) return history.back();
+  const comps = await S.companies(), own = p.role === "owner";
+  h(`<header><button id="bk">←</button><h1>${esc(p.name)}</h1></header><main class="pad">
+    <div class="small">Staff ID: ${esc(p.staffId)}</div>
+    <label>Name</label><input id="n" type="text" value="${esc(p.name)}">
+    <label>Business</label>${comps.map(c => `<div class="check" style="padding-left:0"><input type="checkbox" data-co="${c.id}" ${(p.companyIds || []).includes(c.id) ? "checked" : ""}> ${esc(c.name)}</div>`).join("")}
+    ${own ? "" : `<label>Role</label><select id="r"><option value="member">Member</option><option value="manager" ${p.role === "manager" ? "selected" : ""}>Manager</option></select>
+    <div class="check" style="padding-left:0"><input type="checkbox" id="cg" ${p.canCreateGroups ? "checked" : ""}> Can create groups</div>`}
+    <button class="btn" id="sv">Save</button>
+    ${own ? "" : `<button class="btn red" id="ac">${p.active ? "Deactivate (blocks sign-in)" : "Reactivate"}</button>`}
+    <div class="small" style="margin-top:14px">To change someone's PIN: they can do it themselves under ☰. If they forgot it, deactivate them and add them again with a new staff ID (PIN reset by the owner comes with the server part).</div>
+    <div class="err" id="e"></div></main>`);
+  document.getElementById("bk").onclick = () => history.back();
+  document.getElementById("sv").onclick = async () => {
+    const patch = { name: val("n"), companyIds: [...document.querySelectorAll("[data-co]:checked")].map(x => x.dataset.co) };
+    if (!own) { patch.role = document.getElementById("r").value; patch.canCreateGroups = document.getElementById("cg").checked; }
+    try { await S.updateStaff(p.uid, patch); toast("Saved"); history.back(); } catch (e) { document.getElementById("e").textContent = friendly(e); }
+  };
+  const ac = document.getElementById("ac");
+  if (ac) ac.onclick = async () => { try { await S.updateStaff(p.uid, { active: !p.active }); toast("Saved"); history.back(); } catch (e) { toast(friendly(e)); } };
+}
+
+// ---------- me ----------
+function drawMe() {
+  const me = S.state.me;
+  h(`<header><button id="bk">←</button><h1>${esc(me.name)}</h1></header><main class="pad">
+    <div class="small">Staff ID: ${esc(me.staffId)} · ${esc(me.role)}</div>
+    <label>New 6-digit PIN</label><input id="p" type="password" inputmode="numeric" maxlength="6">
+    <button class="btn sec" id="cp">Change my PIN</button>
+    <button class="btn sec" id="nt">Turn on notifications</button>
+    <button class="btn red" id="so">Sign out</button><div class="err" id="e"></div></main>`);
+  document.getElementById("bk").onclick = () => history.back();
+  document.getElementById("cp").onclick = async () => { try { await S.changeMyPin(val("p")); toast("PIN changed"); } catch (e) { document.getElementById("e").textContent = friendly(e.code?.includes("requires-recent-login") ? { message: "Sign out and in again, then change your PIN." } : e); } };
+  document.getElementById("nt").onclick = () => askNotify(true);
+  document.getElementById("so").onclick = () => S.signOutNow();
+}
+
+// ---------- notifications (while the app is open or in the background) ----------
+function askNotify(force) {
+  if (!("Notification" in window)) return force && toast("This phone does not support notifications here. Add the app to the home screen first.");
+  if (Notification.permission === "default" || force) Notification.requestPermission().then(p => force && toast(p === "granted" ? "Notifications on" : "Notifications blocked in phone settings"));
+}
+function notifyIncoming(chats) {
+  for (const c of chats) {
+    if (view.name === "chat" && view.id === c.id && !document.hidden) continue;
+    const who = S.state.staff[c.lastFrom]?.name || "";
+    const title = c.type === "group" ? `${S.chatTitle(c)} – ${who}` : who;
+    if (navigator.vibrate) navigator.vibrate(120);
+    if ("Notification" in window && Notification.permission === "granted" && document.hidden) {
+      navigator.serviceWorker?.ready.then(r => r.showNotification(title, { body: c.lastText, tag: c.id, icon: "icon-192.png", data: { chat: c.id } }))
+        .catch(() => new Notification(title, { body: c.lastText }));
+    } else if (view.name !== "chat" || view.id !== c.id) toast(`${title}: ${c.lastText}`);
+  }
+}
+navigator.serviceWorker?.addEventListener("message", e => { if (e.data?.chat && S.state.me) push({ name: "chat", id: e.data.chat, tab: "chats" }); });
+
+boot();
