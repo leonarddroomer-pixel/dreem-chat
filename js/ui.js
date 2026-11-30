@@ -6,7 +6,7 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": 
 const initials = n => String(n || "?").split(/\s+/).map(w => w[0]).join("").slice(0, 2).toUpperCase();
 const h = html => { $app.innerHTML = html; };
 let view = { name: "boot" };
-let tasks = [], unsubTasks = null, taskScope = "mine";
+let tasks = [], unsubTasks = null, taskScope = "mine", lists = [], unsubLists = null, listSel = "all";
 let unsubMsgs = null;
 
 function toast(msg) {
@@ -39,8 +39,10 @@ async function boot() {
   S.watchAuth(async me => {
     if (unsubMsgs) { unsubMsgs(); unsubMsgs = null; }
     if (unsubTasks) { unsubTasks(); unsubTasks = null; tasks = []; }
+    if (unsubLists) { unsubLists(); unsubLists = null; lists = []; }
     if (me && !me.error) {
       unsubTasks = S.watchTasks(list => { tasks = list; if (view.name === "home") render(); });
+      unsubLists = S.watchLists(l => { lists = l; if (view.name === "home") render(); });
       view = { name: "home", tab: "chats" }; askNotify(); return render();
     }
     if (me?.error) toast(friendly(me.error));
@@ -166,7 +168,7 @@ function drawChat() {
   h(`<header><button id="bk">←</button><h1 id="ct"></h1>${c.type === "group" ? '<button id="inf" title="Group info">ⓘ</button>' : ""}</header>
     ${offlineBar()}<div class="msgs" id="ms"></div>
     <div class="compose" id="cmp"><textarea id="tx" rows="1" placeholder="Message"></textarea><button id="sd" title="Voice note">🎤</button></div>
-    <div class="compose rec" id="rec" hidden><button id="rx" class="x" title="Cancel">✕</button><div class="rt"><span class="rdot">●</span> <span id="rtm">0:00</span> recording…</div><button id="rs" title="Send voice note">➤</button></div>`);
+    <div class="compose rec" id="rec" hidden><button id="rx" class="x" title="Cancel">✕</button><div class="rt"><span class="rdot"></span><span id="rtm">0:00</span><span class="small">Recording – tap ➤ to send</span></div><button id="rs" title="Send voice note">➤</button></div>`);
   drawChatHeader();
   document.getElementById("bk").onclick = () => history.back();
   const inf = document.getElementById("inf"); if (inf) inf.onclick = () => push({ name: "info", id: c.id, tab: view.tab });
@@ -264,20 +266,31 @@ async function startVoice() {
 // ---------- to-do list ----------
 function drawTodo(m) {
   const me = S.state.me, td = S.today();
-  const scoped = S.isOwner() && taskScope === "all" ? tasks : tasks.filter(t => t.assignee === me.uid);
+  let scoped = S.isManager() && taskScope === "all" ? tasks : tasks.filter(t => t.assignee === me.uid);
+  if (listSel === "none") scoped = scoped.filter(t => !t.listId);
+  else if (listSel !== "all") scoped = scoped.filter(t => t.listId === listSel);
+  const listName = id => lists.find(l => l.id === id)?.name || "";
   const open = scoped.filter(t => t.status === "open").sort((a, b) => a.due.localeCompare(b.due));
   const done = scoped.filter(t => t.status === "done").sort((a, b) => S.tsMs(b.doneAt) - S.tsMs(a.doneAt)).slice(0, 20);
   const row = t => {
     const late = t.status === "open" && t.due < td, who = S.state.staff[t.assignee]?.name || "", by = S.state.staff[t.createdBy]?.name || "";
     return `<div class="check task ${late ? "late" : ""} ${t.status}"><input type="checkbox" data-tk="${t.id}" ${t.status === "done" ? "checked" : ""}>
-      <div style="flex:1"><div>${esc(t.text)}</div><div class="small">${t.due === td ? "Today" : late ? "Overdue · " + esc(t.due) : esc(t.due)}${t.assignee !== me.uid ? " · for " + esc(who) : ""}${t.createdBy !== me.uid ? " · from " + esc(by) : ""}</div></div></div>`;
+      <div style="flex:1"><div>${esc(t.text)}</div><div class="small">${t.listId && listSel === "all" ? `<span class="tag" style="margin:0 4px 0 0">${esc(listName(t.listId))}</span>` : ""}${t.due === td ? "Today" : late ? "Overdue · " + esc(t.due) : esc(t.due)}${t.assignee !== me.uid ? " · for " + esc(who) : ""}${t.createdBy !== me.uid ? " · from " + esc(by) : ""}</div></div></div>`;
   };
-  m.innerHTML = (S.isOwner() ? `<div class="pad" style="padding-bottom:0"><select id="sc"><option value="mine">My to-do list</option><option value="all" ${taskScope === "all" ? "selected" : ""}>Everyone's to-do list</option></select></div>` : "") +
-    `<div class="pad" style="padding-bottom:4px"><button class="btn sec" id="nt" style="margin-top:6px">＋ New to-do</button></div>` +
+  m.innerHTML = (S.isManager() ? `<div class="pad" style="padding-bottom:0"><select id="sc"><option value="mine">My to-do list</option><option value="all" ${taskScope === "all" ? "selected" : ""}>Everyone's to-do list</option></select></div>` : "") +
+    `<div class="chips"><button data-ls="all" class="${listSel === "all" ? "on" : ""}">All</button>${lists.map(l => `<button data-ls="${l.id}" class="${listSel === l.id ? "on" : ""}">${esc(l.name)}</button>`).join("")}<button data-ls="none" class="${listSel === "none" ? "on" : ""}">No list</button>${S.canCreateGroups() ? `<button id="nl">＋ New list</button>` : ""}</div>` +
+    `<div class="pad" style="padding-bottom:4px;padding-top:4px"><button class="btn sec" id="nt" style="margin-top:6px">＋ New to-do</button></div>` +
     `<div class="sect">Open (${open.length})</div>` + (open.map(row).join("") || `<div class="pad small">Nothing open. Tap a message in a chat to add it here.</div>`) +
     (done.length ? `<div class="sect">Done</div>` + done.map(row).join("") : "");
   const sc = document.getElementById("sc"); if (sc) sc.onchange = () => { taskScope = sc.value; render(); };
-  document.getElementById("nt").onclick = () => push({ name: "newTask", tab: "todo", text: "" });
+  document.getElementById("nt").onclick = () => push({ name: "newTask", tab: "todo", text: "", listId: ["all", "none"].includes(listSel) ? "" : listSel });
+  m.querySelectorAll("[data-ls]").forEach(b => b.onclick = () => { listSel = b.dataset.ls; render(); });
+  const nl = document.getElementById("nl");
+  if (nl) nl.onclick = async () => {
+    const name = prompt("Name of the new to-do list (e.g. Orchard, Packhouse, Workshop):");
+    if (!name) return;
+    try { listSel = await S.createList(name, me.companyIds?.[0]); toast("List created"); render(); } catch (e) { toast(friendly(e)); }
+  };
   m.querySelectorAll("[data-tk]").forEach(cb => cb.onchange = async () => {
     const t = tasks.find(x => x.id === cb.dataset.tk);
     try { await S.setTaskDone(t, cb.checked); if (cb.checked) toast("Done ✓"); } catch (e) { toast(friendly(e)); cb.checked = !cb.checked; }
@@ -290,13 +303,14 @@ function drawNewTask() {
   h(`<header><button id="bk">←</button><h1>New to-do</h1></header><main class="pad">
     <label>What needs to be done</label><textarea id="tt" rows="3" style="width:100%;font:inherit;padding:10px;border:1px solid #ccc;border-radius:8px">${esc(view.text || "")}</textarea>
     <label>For</label><select id="ta">${people.map(p => `<option value="${p.uid}" ${p.uid === other ? "selected" : ""}>${esc(p.uid === me.uid ? "Me (" + p.name + ")" : p.name)}</option>`).join("")}</select>
+    <label>List</label><select id="tl"><option value="">No list</option>${lists.map(l => `<option value="${l.id}" ${view.listId === l.id ? "selected" : ""}>${esc(l.name)}</option>`).join("")}</select>
     <label>By when</label><input id="td" type="date" value="${S.today()}" style="width:100%;padding:10px;font:inherit;border:1px solid #ccc;border-radius:8px">
     <button class="btn" id="go">Add to to-do list</button><div class="err" id="e"></div>
     ${chat ? `<div class="small" style="margin-top:10px">A note is posted in the chat, and a "finished" message when it is ticked off.</div>` : ""}</main>`);
   document.getElementById("bk").onclick = () => history.back();
   document.getElementById("go").onclick = async ev => {
     ev.target.disabled = true;
-    try { await S.createTask({ chat, msgId: view.msgId, text: document.getElementById("tt").value, assignee: document.getElementById("ta").value, due: document.getElementById("td").value }); toast("Added to the to-do list"); history.back(); }
+    try { await S.createTask({ chat, msgId: view.msgId, text: document.getElementById("tt").value, assignee: document.getElementById("ta").value, due: document.getElementById("td").value, listId: document.getElementById("tl").value }); toast("Added to the to-do list"); history.back(); }
     catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
   };
 }

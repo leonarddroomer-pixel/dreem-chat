@@ -32,6 +32,8 @@ function emit(what) { listeners.forEach(fn => fn(what)); }
 export const emailFor = staffId => `${String(staffId).trim().toLowerCase()}@${STAFF_EMAIL_DOMAIN}`;
 const cleanId = s => String(s || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
 export const isOwner = () => state.me?.role === "owner";
+// Managers (and the owner) can see everyone's to-do list.
+export const isManager = () => isOwner() || state.me?.role === "manager";
 export const canCreateGroups = () => isOwner() || !!state.me?.canCreateGroups;
 
 // ---------- setup and sign-in ----------
@@ -253,17 +255,28 @@ export async function companies() {
 export const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD, local time
 export function watchTasks(cb) {
   const uid = state.user.uid;
-  const q = isOwner() ? query(collection(db, "tasks")) : query(collection(db, "tasks"), where("people", "array-contains", uid));
+  const q = isManager() ? query(collection(db, "tasks")) : query(collection(db, "tasks"), where("people", "array-contains", uid));
   return onSnapshot(q, snap => cb(snap.docs.map(d => ({ id: d.id, ...d.data(TS) }))));
 }
-export async function createTask({ chat, msgId, text, assignee, due }) {
+// Named to-do lists (e.g. Orchard, Packhouse, Workshop, dreemFIRE office). Tasks can belong to one list.
+export function watchLists(cb) {
+  return onSnapshot(collection(db, "lists"), snap => cb(snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => a.name.localeCompare(b.name))));
+}
+export async function createList(name, companyId) {
+  name = String(name || "").trim(); if (!name) throw new Error("Give the list a name.");
+  const ref = doc(collection(db, "lists"));
+  await setDoc(ref, { name: name.slice(0, 60), companyId: companyId || null, siteId: null, createdBy: state.user.uid, createdAt: serverTimestamp() });
+  return ref.id;
+}
+export const setTaskList = (task, listId) => updateDoc(doc(db, "tasks", task.id), { listId: listId || null });
+export async function createTask({ chat, msgId, text, assignee, due, listId }) {
   const uid = state.user.uid;
   text = text.trim(); if (!text) throw new Error("Write what needs to be done.");
   const b = writeBatch(db);
   const ref = doc(collection(db, "tasks"));
   b.set(ref, {
     text: text.slice(0, 500), assignee, createdBy: uid, people: [...new Set([uid, assignee])],
-    due: due || today(), status: "open", chatId: chat?.id || null, msgId: msgId || null,
+    due: due || today(), status: "open", chatId: chat?.id || null, msgId: msgId || null, listId: listId || null,
     companyId: chat?.companyId || state.me.companyIds?.[0] || null, siteId: null, block: null,
     createdAt: serverTimestamp(), doneAt: null
   });
