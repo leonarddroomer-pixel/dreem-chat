@@ -51,7 +51,7 @@ async function boot() {
     if (view.name === "chat") {
       // A new chat may not be in the list yet when it opens; draw it as soon as it arrives.
       if (!document.getElementById("tx")) render();
-      else if (what === "staff" || what === "chats") drawChatHeader();
+      else if (what === "staff" || what === "chats") { drawChatHeader(); drawMessages(lastList); }
     }
   });
 }
@@ -60,7 +60,7 @@ function render() {
   ({ setup: drawSetup, login: drawLogin, home: drawHome, chat: drawChat, newGroup: drawNewGroup,
      info: drawInfo, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe }[view.name] || (() => {}))();
 }
-function go(v) { if (unsubMsgs && v.name !== "chat") { unsubMsgs(); unsubMsgs = null; } view = v; render(); }
+function go(v) { if (rec && v.name !== "chat") { rec.cancel = true; rec.mr.stop(); } if (unsubMsgs && v.name !== "chat") { unsubMsgs(); unsubMsgs = null; } view = v; render(); }
 window.addEventListener("popstate", () => { if (view.name !== "home" && S.state.me) go({ name: "home", tab: view.tab || "chats" }); });
 function push(v) { history.pushState({}, ""); go(v); }
 
@@ -156,15 +156,18 @@ function drawChat() {
   if (!c) { h(`<header><button id="bk">←</button><h1>Loading…</h1></header><main></main>`); document.getElementById("bk").onclick = () => history.back(); return; }
   h(`<header><button id="bk">←</button><h1 id="ct"></h1>${c.type === "group" ? '<button id="inf" title="Group info">ⓘ</button>' : ""}</header>
     ${offlineBar()}<div class="msgs" id="ms"></div>
-    <div class="compose"><textarea id="tx" rows="1" placeholder="Message"></textarea><button id="sd" title="Send">➤</button></div>`);
+    <div class="compose" id="cmp"><textarea id="tx" rows="1" placeholder="Message"></textarea><button id="sd" title="Voice note">🎤</button></div>
+    <div class="compose rec" id="rec" hidden><button id="rx" class="x" title="Cancel">✕</button><div class="rt"><span class="rdot">●</span> <span id="rtm">0:00</span> recording…</div><button id="rs" title="Send voice note">➤</button></div>`);
   drawChatHeader();
   document.getElementById("bk").onclick = () => history.back();
   const inf = document.getElementById("inf"); if (inf) inf.onclick = () => push({ name: "info", id: c.id, tab: view.tab });
   const tx = document.getElementById("tx");
   const send = () => { const cur = S.state.chats.find(x => x.id === view.id); S.sendText(cur, tx.value); tx.value = ""; tx.style.height = ""; tx.focus(); };
-  document.getElementById("sd").onclick = send;
-  tx.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && window.matchMedia("(pointer:fine)").matches) { e.preventDefault(); send(); } });
-  tx.addEventListener("input", () => { tx.style.height = ""; tx.style.height = Math.min(tx.scrollHeight, 120) + "px"; });
+  const sd = document.getElementById("sd");
+  const setBtn = () => { const has = !!tx.value.trim(); sd.textContent = has ? "➤" : "🎤"; sd.title = has ? "Send" : "Voice note"; };
+  sd.onclick = () => tx.value.trim() ? (send(), setBtn()) : startVoice();
+  tx.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && window.matchMedia("(pointer:fine)").matches) { e.preventDefault(); send(); setBtn(); } });
+  tx.addEventListener("input", () => { tx.style.height = ""; tx.style.height = Math.min(tx.scrollHeight, 120) + "px"; setBtn(); });
   older = []; cursor = null;
   if (unsubMsgs) unsubMsgs();
   unsubMsgs = S.watchMessages(c.id, (list, cur) => { if (!older.length) cursor = cur; drawMessages(list); S.markRead(c.id).catch(() => {}); });
@@ -177,6 +180,8 @@ let lastList = [];
 function drawMessages(list) {
   lastList = list;
   const ms = document.getElementById("ms"); if (!ms) return;
+  // Don't redraw while someone is listening to a voice note (it would stop playback).
+  if ([...ms.querySelectorAll("audio")].some(a => !a.paused)) return;
   const atBottom = ms.scrollHeight - ms.scrollTop - ms.clientHeight < 80;
   const c = S.state.chats.find(x => x.id === view.id), me = S.state.me.uid;
   let day = "", out = cursor ? `<button class="more" id="more">Load older messages</button>` : "";
@@ -184,8 +189,9 @@ function drawMessages(list) {
     const ms_ = S.tsMs(m.at), d = ms_ ? new Date(ms_).toDateString() : day;
     if (d !== day) { day = d; out += `<div class="day">${when(ms_) && /:/.test(when(ms_)) ? "Today" : when(ms_)}</div>`; }
     const mine = m.from === me;
-    out += `<div class="b ${mine ? "me" : ""}">${!mine && c?.type === "group" ? `<div class="who">${esc(S.state.staff[m.from]?.name || "")}</div>` : ""}${esc(m.text)}
-      <div class="meta">${ms_ ? new Date(ms_).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""} ${mine ? (m.pending ? "🕓" : "✓") : ""}</div></div>`;
+    const body = m.type === "voice" ? `<audio controls preload="none" src="${m.audio}"></audio><div class="small">🎤 ${S.fmtSecs(m.seconds || 0)}</div>` : esc(m.text);
+    out += `<div class="b ${mine ? "me" : ""}">${!mine && c?.type === "group" ? `<div class="who">${esc(S.state.staff[m.from]?.name || "")}</div>` : ""}${body}
+      <div class="meta">${ms_ ? new Date(ms_).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""} ${mine && c ? ticks(c, m) : ""}</div></div>`;
   }
   ms.innerHTML = out;
   const more = document.getElementById("more");
@@ -194,6 +200,47 @@ function drawMessages(list) {
   };
   if (atBottom || !drawMessages._done) ms.scrollTop = ms.scrollHeight;
   drawMessages._done = true;
+}
+
+// Ticks on my messages: 🕓 waiting for signal · ✓ sent · grey ✓✓ read by some (groups) · blue ✓✓ read by everyone.
+function ticks(c, m) {
+  const r = S.readState(c, m);
+  if (r === "pending") return `<span title="Waiting for signal">🕓</span>`;
+  if (!r.of || !r.read) return `<span title="Sent">✓</span>`;
+  if (r.read < r.of) return `<span class="tk" title="Read by ${r.read} of ${r.of}">✓✓ ${r.read}/${r.of}</span>`;
+  return `<span class="tk rd" title="Read">✓✓</span>`;
+}
+
+// Voice notes: tap 🎤 to record, ✕ to cancel, ➤ to send. Max 3 minutes.
+let rec = null;
+async function startVoice() {
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast("This phone's browser can't record here. Add the app to the home screen and try again.");
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch (e) { return toast("Microphone blocked. Allow the microphone for this app in the phone settings."); }
+  const type = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4", "audio/webm"].find(t => MediaRecorder.isTypeSupported(t)) || "";
+  const mr = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 24000 } : { audioBitsPerSecond: 24000 });
+  const chunks = [], t0 = Date.now();
+  rec = { mr, stream, chunks, t0, cancel: false };
+  mr.ondataavailable = e => e.data.size && chunks.push(e.data);
+  mr.onstop = async () => {
+    stream.getTracks().forEach(t => t.stop());
+    clearInterval(rec?.tick);
+    document.getElementById("rec")?.setAttribute("hidden", ""); document.getElementById("cmp")?.removeAttribute("hidden");
+    const r = rec; rec = null;
+    if (!r || r.cancel || !chunks.length) return;
+    const secs = (Date.now() - t0) / 1000;
+    if (secs < 1) return toast("Hold on a bit longer – that was too short.");
+    const blob = new Blob(chunks, { type: mr.mimeType || type || "audio/webm" });
+    const url = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob); });
+    try { S.sendVoice(S.state.chats.find(x => x.id === view.id), url, secs); } catch (e) { toast(friendly(e)); }
+  };
+  mr.start(1000);
+  document.getElementById("cmp").setAttribute("hidden", ""); document.getElementById("rec").removeAttribute("hidden");
+  const tm = document.getElementById("rtm");
+  rec.tick = setInterval(() => { const s = (Date.now() - t0) / 1000; tm.textContent = S.fmtSecs(s); if (s >= 180) mr.stop(); }, 250);
+  document.getElementById("rx").onclick = () => { if (rec) { rec.cancel = true; mr.stop(); } };
+  document.getElementById("rs").onclick = () => mr.state !== "inactive" && mr.stop();
 }
 
 // ---------- new group ----------

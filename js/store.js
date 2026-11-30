@@ -119,7 +119,20 @@ export const isUnread = c => c.lastAt && c.lastFrom !== state.user.uid && tsMs(c
 export const isChatAdmin = c => isOwner() || (c.admins || []).includes(state.user.uid);
 
 export async function markRead(chatId) {
-  await setDoc(doc(db, "prefs", state.user.uid), { lastRead: { [chatId]: Date.now() } }, { merge: true });
+  const uid = state.user.uid, now = Date.now();
+  const c = state.chats.find(x => x.id === chatId);
+  // Skip the write if nothing new arrived since we last marked this chat read.
+  if (c && (c.readBy?.[uid] || 0) >= tsMs(c.lastAt) && (state.prefs.lastRead?.[chatId] || 0) >= tsMs(c.lastAt)) return;
+  await setDoc(doc(db, "prefs", uid), { lastRead: { [chatId]: now } }, { merge: true });
+  if (c && c.members.includes(uid)) await updateDoc(doc(db, "chats", chatId), { ["readBy." + uid]: now });
+}
+// Read status of one of my messages: "sent" (on server), "read" (every other member has opened the chat since).
+export function readState(chat, msg) {
+  if (msg.pending) return "pending";
+  const others = chat.members.filter(m => m !== state.user.uid);
+  const t = tsMs(msg.at);
+  const readers = others.filter(m => (chat.readBy?.[m] || 0) >= t);
+  return { read: readers.length, of: others.length };
 }
 
 export async function openDirect(otherUid) {
@@ -161,14 +174,14 @@ const PAGE = 40;
 export function watchMessages(chatId, cb) {
   const q = query(collection(db, "chats", chatId, "messages"), orderBy("at", "desc"), limit(PAGE));
   return onSnapshot(q, { includeMetadataChanges: true }, snap => {
-    cb(snap.docs.map(d => ({ id: d.id, pending: d.metadata.hasPendingWrites, ...d.data(TS) })).reverse(), snap.docs[snap.docs.length - 1] || null);
+    cb(snap.docs.map(d => ({ id: d.id, pending: d.metadata.hasPendingWrites, ...d.data(TS) })).reverse(), snap.size === PAGE ? snap.docs[snap.docs.length - 1] : null);
   });
 }
 export async function olderMessages(chatId, cursor) {
   if (!cursor) return { list: [], cursor: null };
   const q = query(collection(db, "chats", chatId, "messages"), orderBy("at", "desc"), startAfter(cursor), limit(PAGE));
   const snap = await getDocs(q);
-  return { list: snap.docs.map(d => ({ id: d.id, ...d.data(TS) })).reverse(), cursor: snap.docs[snap.docs.length - 1] || null };
+  return { list: snap.docs.map(d => ({ id: d.id, ...d.data(TS) })).reverse(), cursor: snap.size === PAGE ? snap.docs[snap.docs.length - 1] : null };
 }
 export function sendText(chat, text) {
   text = text.trim();
@@ -182,8 +195,21 @@ export function sendText(chat, text) {
   b.update(doc(db, "chats", chat.id), { lastText: text.slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
   // Not awaited: Firestore shows it at once and sends when there is signal.
   b.commit().catch(e => emit({ type: "error", error: e }));
-  markRead(chat.id).catch(() => {});
 }
+// Voice note stored inside the message (small Opus/AAC recording as a data URL, max ~3 minutes).
+export const MAX_VOICE_CHARS = 900000;
+export function sendVoice(chat, dataUrl, seconds) {
+  if (!dataUrl || dataUrl.length > MAX_VOICE_CHARS) throw new Error("Voice note is too long. Keep it under 3 minutes.");
+  const uid = state.user.uid;
+  const b = writeBatch(db);
+  b.set(doc(collection(db, "chats", chat.id, "messages")), {
+    from: uid, type: "voice", audio: dataUrl, seconds: Math.round(seconds), text: "", at: serverTimestamp(),
+    companyId: chat.companyId || null, siteId: chat.siteId || null
+  });
+  b.update(doc(db, "chats", chat.id), { lastText: "🎤 Voice note (" + fmtSecs(seconds) + ")", lastAt: serverTimestamp(), lastFrom: uid });
+  b.commit().catch(e => emit({ type: "error", error: e }));
+}
+export const fmtSecs = s => Math.floor(s / 60) + ":" + String(Math.round(s % 60)).padStart(2, "0");
 
 // ---------- staff admin (owner) ----------
 export async function addStaff({ name, staffId, pin, companyIds, role, canCreateGroups }) {
