@@ -121,12 +121,13 @@ function drawHome() {
   const tabs = [["chats", "Chats"], ["todo", "To-do" + (myOpen ? ` (${myOpen})` : "")], ["people", "People"]].concat(S.isOwner() ? [["admin", "Admin"]] : []);
   const unread = S.state.chats.filter(S.isUnread).length;
   document.title = unread ? `(${unread}) dreem Chat` : "dreem Chat";
-  h(`<header><h1>dreem Chat</h1><button id="meBtn" title="Me">☰</button></header>
+  h(`<header><h1>dreem Chat</h1><button id="upd" title="Update the app">⟳</button><button id="meBtn" title="Me">☰</button></header>
     <div class="tabs">${tabs.map(([k, l]) => `<button data-t="${k}" class="${k === tab ? "on" : ""}">${l}${k === "chats" && unread ? ` (${unread})` : ""}</button>`).join("")}</div>
     ${offlineBar()}<main id="m"></main>
     ${tab === "chats" && S.canCreateGroups() ? `<button class="fab" id="fab" title="New group">＋</button>` : ""}`);
   document.querySelectorAll("[data-t]").forEach(b => b.onclick = () => go({ name: "home", tab: b.dataset.t }));
   document.getElementById("meBtn").onclick = () => push({ name: "me" });
+  document.getElementById("upd").onclick = forceUpdate;
   const fab = document.getElementById("fab"); if (fab) fab.onclick = () => push({ name: "newGroup", tab });
   const m = document.getElementById("m");
   if (tab === "chats") {
@@ -397,11 +398,27 @@ function drawMe() {
     <label>New 6-digit PIN</label><input id="p" type="password" inputmode="numeric" maxlength="6">
     <button class="btn sec" id="cp">Change my PIN</button>
     <button class="btn sec" id="nt">Turn on notifications</button>
+    <button class="btn sec" id="up2">⟳ Update the app</button><div class="small" id="ver" style="text-align:center;margin-top:6px"></div>
     <button class="btn red" id="so">Sign out</button><div class="err" id="e"></div></main>`);
   document.getElementById("bk").onclick = () => history.back();
   document.getElementById("cp").onclick = async () => { try { await S.changeMyPin(val("p")); toast("PIN changed"); } catch (e) { document.getElementById("e").textContent = friendly(e.code?.includes("requires-recent-login") ? { message: "Sign out and in again, then change your PIN." } : e); } };
   document.getElementById("nt").onclick = () => askNotify(true);
+  document.getElementById("up2").onclick = forceUpdate;
+  caches.keys().then(k => { const v = k.find(x => x.startsWith("dreem-chat-")); document.getElementById("ver").textContent = v ? "Version " + v.replace("dreem-chat-", "") : ""; }).catch(() => {});
   document.getElementById("so").onclick = () => S.signOutNow();
+}
+
+// ---------- update button: fetch the newest version now ----------
+async function forceUpdate() {
+  if (!navigator.onLine) return toast("No signal – try again when you are online.");
+  toast("Updating…");
+  try {
+    const r = await navigator.serviceWorker?.getRegistration();
+    if (r) await r.update();
+    const keys = await caches.keys();
+    await Promise.all(keys.filter(k => k.startsWith("dreem-chat-")).map(k => caches.delete(k)));
+  } catch (e) { /* reload anyway */ }
+  location.reload();
 }
 
 // ---------- notifications (while the app is open or in the background) ----------
