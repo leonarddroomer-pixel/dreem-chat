@@ -1,0 +1,26 @@
+// Service worker: keeps the app shell and Firebase SDK on the phone so the app opens instantly, even offline.
+const CACHE = "dreem-chat-v1";
+const SDK = "https://www.gstatic.com/firebasejs/11.0.2/";
+const SHELL = ["./", "index.html", "app.css", "js/ui.js", "js/store.js", "js/config.js", "manifest.json", "icon.svg", "icon-192.png", "icon-512.png",
+  SDK + "firebase-app.js", SDK + "firebase-auth.js", SDK + "firebase-firestore.js"];
+self.addEventListener("install", e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
+self.addEventListener("activate", e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())));
+self.addEventListener("fetch", e => {
+  const u = new URL(e.request.url);
+  if (e.request.method !== "GET") return;
+  const mine = u.origin === location.origin, sdk = u.href.startsWith(SDK);
+  if (!mine && !sdk) return; // Firestore/Auth traffic goes straight to the network
+  // Cache first for speed; refresh in the background so updates arrive on the next open.
+  e.respondWith(caches.open(CACHE).then(async c => {
+    const hit = await c.match(e.request, { ignoreSearch: true });
+    const net = fetch(e.request).then(r => { if (r.ok) c.put(e.request, r.clone()); return r; }).catch(() => hit);
+    return hit || net;
+  }));
+});
+self.addEventListener("notificationclick", e => {
+  e.notification.close();
+  const chat = e.notification.data && e.notification.data.chat;
+  e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(cs => {
+    if (cs.length) { cs[0].focus(); cs[0].postMessage({ chat }); } else self.clients.openWindow("./");
+  }));
+});
