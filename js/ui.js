@@ -6,6 +6,7 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": 
 const initials = n => String(n || "?").split(/\s+/).map(w => w[0]).join("").slice(0, 2).toUpperCase();
 const h = html => { $app.innerHTML = html; };
 let view = { name: "boot" };
+let tasks = [], unsubTasks = null, taskScope = "mine";
 let unsubMsgs = null;
 
 function toast(msg) {
@@ -37,7 +38,11 @@ window.addEventListener("online", () => render()); window.addEventListener("offl
 async function boot() {
   S.watchAuth(async me => {
     if (unsubMsgs) { unsubMsgs(); unsubMsgs = null; }
-    if (me && !me.error) { view = { name: "home", tab: "chats" }; askNotify(); return render(); }
+    if (unsubTasks) { unsubTasks(); unsubTasks = null; tasks = []; }
+    if (me && !me.error) {
+      unsubTasks = S.watchTasks(list => { tasks = list; if (view.name === "home") render(); });
+      view = { name: "home", tab: "chats" }; askNotify(); return render();
+    }
     if (me?.error) toast(friendly(me.error));
     let setUp = true;
     try { setUp = await S.isSetUp(); } catch (e) { /* offline: assume set up */ }
@@ -58,7 +63,7 @@ async function boot() {
 
 function render() {
   ({ setup: drawSetup, login: drawLogin, home: drawHome, chat: drawChat, newGroup: drawNewGroup,
-     info: drawInfo, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe }[view.name] || (() => {}))();
+     info: drawInfo, newTask: drawNewTask, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe }[view.name] || (() => {}))();
 }
 function go(v) { if (rec && v.name !== "chat") { rec.cancel = true; rec.mr.stop(); } if (unsubMsgs && v.name !== "chat") { unsubMsgs(); unsubMsgs = null; } view = v; render(); }
 window.addEventListener("popstate", () => { if (view.name !== "home" && S.state.me) go({ name: "home", tab: view.tab || "chats" }); });
@@ -112,7 +117,8 @@ function drawPin(staffId, name) {
 // ---------- home: chats / people / admin ----------
 function drawHome() {
   const tab = view.tab || "chats", me = S.state.me;
-  const tabs = [["chats", "Chats"], ["people", "People"]].concat(S.isOwner() ? [["admin", "Admin"]] : []);
+  const myOpen = tasks.filter(t => t.assignee === me.uid && t.status === "open").length;
+  const tabs = [["chats", "Chats"], ["todo", "To-do" + (myOpen ? ` (${myOpen})` : "")], ["people", "People"]].concat(S.isOwner() ? [["admin", "Admin"]] : []);
   const unread = S.state.chats.filter(S.isUnread).length;
   document.title = unread ? `(${unread}) dreem Chat` : "dreem Chat";
   h(`<header><h1>dreem Chat</h1><button id="meBtn" title="Me">☰</button></header>
@@ -133,6 +139,8 @@ function drawHome() {
         <div class="when">${when(S.tsMs(c.lastAt))}<br>${un ? '<span class="dot"></span>' : ""}</div></div>`;
     }).join("") : `<div class="pad small">No chats yet. Go to <b>People</b> to message someone${S.canCreateGroups() ? ", or tap ＋ to make a group" : ""}.</div>`;
     m.querySelectorAll("[data-c]").forEach(r => r.onclick = () => push({ name: "chat", id: r.dataset.c, tab }));
+  } else if (tab === "todo") {
+    drawTodo(m);
   } else if (tab === "people") {
     const people = Object.values(S.state.staff).filter(p => p.active && p.uid !== me.uid).sort((a, b) => a.name.localeCompare(b.name));
     m.innerHTML = people.map(p => `<div class="row" data-u="${p.uid}"><div class="av">${esc(initials(p.name))}</div><div class="t"><div class="n">${esc(p.name)}</div><div class="s">${esc((p.companyIds || []).join(", "))}</div></div></div>`).join("") || `<div class="pad small">No other people yet.</div>`;
@@ -190,10 +198,19 @@ function drawMessages(list) {
     if (d !== day) { day = d; out += `<div class="day">${when(ms_) && /:/.test(when(ms_)) ? "Today" : when(ms_)}</div>`; }
     const mine = m.from === me;
     const body = m.type === "voice" ? `<audio controls preload="none" src="${m.audio}"></audio><div class="small">🎤 ${S.fmtSecs(m.seconds || 0)}</div>` : esc(m.text);
-    out += `<div class="b ${mine ? "me" : ""}">${!mine && c?.type === "group" ? `<div class="who">${esc(S.state.staff[m.from]?.name || "")}</div>` : ""}${body}
+    out += `<div class="b ${mine ? "me" : ""}" data-mid="${m.id}">${!mine && c?.type === "group" ? `<div class="who">${esc(S.state.staff[m.from]?.name || "")}</div>` : ""}${body}
       <div class="meta">${ms_ ? new Date(ms_).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""} ${mine && c ? ticks(c, m) : ""}</div></div>`;
   }
   ms.innerHTML = out;
+  ms.querySelectorAll("[data-mid]").forEach(el => el.onclick = e => {
+    if (e.target.closest("audio")) return;
+    const msg = older.concat(lastList).find(x => x.id === el.dataset.mid); if (!msg || msg.taskId) return;
+    ms.querySelectorAll(".mact").forEach(x => x.remove());
+    const bar = document.createElement("div"); bar.className = "mact";
+    bar.innerHTML = `<button>📌 Add to to-do list</button>`;
+    bar.querySelector("button").onclick = ev => { ev.stopPropagation(); push({ name: "newTask", chatId: view.id, msgId: msg.id, text: msg.type === "voice" ? "Voice note – " : msg.text, tab: "chats" }); };
+    el.after(bar);
+  });
   const more = document.getElementById("more");
   if (more) more.onclick = async () => {
     const r = await S.olderMessages(view.id, cursor); older = r.list.concat(older); cursor = r.cursor; const h0 = ms.scrollHeight; drawMessages(lastList); ms.scrollTop = ms.scrollHeight - h0;
@@ -241,6 +258,46 @@ async function startVoice() {
   rec.tick = setInterval(() => { const s = (Date.now() - t0) / 1000; tm.textContent = S.fmtSecs(s); if (s >= 180) mr.stop(); }, 250);
   document.getElementById("rx").onclick = () => { if (rec) { rec.cancel = true; mr.stop(); } };
   document.getElementById("rs").onclick = () => mr.state !== "inactive" && mr.stop();
+}
+
+// ---------- to-do list ----------
+function drawTodo(m) {
+  const me = S.state.me, td = S.today();
+  const scoped = S.isOwner() && taskScope === "all" ? tasks : tasks.filter(t => t.assignee === me.uid);
+  const open = scoped.filter(t => t.status === "open").sort((a, b) => a.due.localeCompare(b.due));
+  const done = scoped.filter(t => t.status === "done").sort((a, b) => S.tsMs(b.doneAt) - S.tsMs(a.doneAt)).slice(0, 20);
+  const row = t => {
+    const late = t.status === "open" && t.due < td, who = S.state.staff[t.assignee]?.name || "", by = S.state.staff[t.createdBy]?.name || "";
+    return `<div class="check task ${late ? "late" : ""} ${t.status}"><input type="checkbox" data-tk="${t.id}" ${t.status === "done" ? "checked" : ""}>
+      <div style="flex:1"><div>${esc(t.text)}</div><div class="small">${t.due === td ? "Today" : late ? "Overdue · " + esc(t.due) : esc(t.due)}${t.assignee !== me.uid ? " · for " + esc(who) : ""}${t.createdBy !== me.uid ? " · from " + esc(by) : ""}</div></div></div>`;
+  };
+  m.innerHTML = (S.isOwner() ? `<div class="pad" style="padding-bottom:0"><select id="sc"><option value="mine">My to-do list</option><option value="all" ${taskScope === "all" ? "selected" : ""}>Everyone's to-do list</option></select></div>` : "") +
+    `<div class="pad" style="padding-bottom:4px"><button class="btn sec" id="nt" style="margin-top:6px">＋ New to-do</button></div>` +
+    `<div class="sect">Open (${open.length})</div>` + (open.map(row).join("") || `<div class="pad small">Nothing open. Tap a message in a chat to add it here.</div>`) +
+    (done.length ? `<div class="sect">Done</div>` + done.map(row).join("") : "");
+  const sc = document.getElementById("sc"); if (sc) sc.onchange = () => { taskScope = sc.value; render(); };
+  document.getElementById("nt").onclick = () => push({ name: "newTask", tab: "todo", text: "" });
+  m.querySelectorAll("[data-tk]").forEach(cb => cb.onchange = async () => {
+    const t = tasks.find(x => x.id === cb.dataset.tk);
+    try { await S.setTaskDone(t, cb.checked); if (cb.checked) toast("Done ✓"); } catch (e) { toast(friendly(e)); cb.checked = !cb.checked; }
+  });
+}
+function drawNewTask() {
+  const me = S.state.me, chat = view.chatId && S.state.chats.find(c => c.id === view.chatId);
+  const people = (chat ? chat.members.map(u => S.state.staff[u]) : Object.values(S.state.staff)).filter(p => p && p.active).sort((a, b) => a.name.localeCompare(b.name));
+  const other = chat?.type === "direct" ? chat.members.find(u => u !== me.uid) : me.uid;
+  h(`<header><button id="bk">←</button><h1>New to-do</h1></header><main class="pad">
+    <label>What needs to be done</label><textarea id="tt" rows="3" style="width:100%;font:inherit;padding:10px;border:1px solid #ccc;border-radius:8px">${esc(view.text || "")}</textarea>
+    <label>For</label><select id="ta">${people.map(p => `<option value="${p.uid}" ${p.uid === other ? "selected" : ""}>${esc(p.uid === me.uid ? "Me (" + p.name + ")" : p.name)}</option>`).join("")}</select>
+    <label>By when</label><input id="td" type="date" value="${S.today()}" style="width:100%;padding:10px;font:inherit;border:1px solid #ccc;border-radius:8px">
+    <button class="btn" id="go">Add to to-do list</button><div class="err" id="e"></div>
+    ${chat ? `<div class="small" style="margin-top:10px">A note is posted in the chat, and a "finished" message when it is ticked off.</div>` : ""}</main>`);
+  document.getElementById("bk").onclick = () => history.back();
+  document.getElementById("go").onclick = async ev => {
+    ev.target.disabled = true;
+    try { await S.createTask({ chat, msgId: view.msgId, text: document.getElementById("tt").value, assignee: document.getElementById("ta").value, due: document.getElementById("td").value }); toast("Added to the to-do list"); history.back(); }
+    catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
+  };
 }
 
 // ---------- new group ----------

@@ -247,3 +247,43 @@ export async function companies() {
   const snap = await getDocs(collection(db, "companies"));
   return snap.docs.map(d => ({ id: d.id, ...d.data() }));
 }
+
+// ---------- tasks (to-do list) ----------
+// A task can be made from any message. Closing it posts "done" back into the chat it came from.
+export const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD, local time
+export function watchTasks(cb) {
+  const uid = state.user.uid;
+  const q = isOwner() ? query(collection(db, "tasks")) : query(collection(db, "tasks"), where("people", "array-contains", uid));
+  return onSnapshot(q, snap => cb(snap.docs.map(d => ({ id: d.id, ...d.data(TS) }))));
+}
+export async function createTask({ chat, msgId, text, assignee, due }) {
+  const uid = state.user.uid;
+  text = text.trim(); if (!text) throw new Error("Write what needs to be done.");
+  const b = writeBatch(db);
+  const ref = doc(collection(db, "tasks"));
+  b.set(ref, {
+    text: text.slice(0, 500), assignee, createdBy: uid, people: [...new Set([uid, assignee])],
+    due: due || today(), status: "open", chatId: chat?.id || null, msgId: msgId || null,
+    companyId: chat?.companyId || state.me.companyIds?.[0] || null, siteId: null, block: null,
+    createdAt: serverTimestamp(), doneAt: null
+  });
+  if (chat) {
+    const who = assignee === uid ? "me" : (state.staff[assignee]?.name || "");
+    const line = `📌 To-do for ${who}: ${text}` + (due && due !== today() ? ` (by ${due})` : " (today)");
+    b.set(doc(collection(db, "chats", chat.id, "messages")), { from: uid, type: "text", text: line.slice(0, 4000), at: serverTimestamp(), companyId: chat.companyId || null, siteId: null, taskId: ref.id });
+    b.update(doc(db, "chats", chat.id), { lastText: line.slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
+  }
+  await b.commit();
+}
+export async function setTaskDone(task, done) {
+  const uid = state.user.uid;
+  const b = writeBatch(db);
+  b.update(doc(db, "tasks", task.id), { status: done ? "done" : "open", doneAt: done ? serverTimestamp() : null, doneBy: done ? uid : null });
+  const chat = task.chatId && state.chats.find(c => c.id === task.chatId);
+  if (done && chat && (chat.members.includes(uid) || isOwner())) {
+    const line = `✅ ${state.me.name} finished: ${task.text}`;
+    b.set(doc(collection(db, "chats", chat.id, "messages")), { from: uid, type: "text", text: line.slice(0, 4000), at: serverTimestamp(), companyId: chat.companyId || null, siteId: null, taskId: task.id });
+    b.update(doc(db, "chats", chat.id), { lastText: line.slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
+  }
+  await b.commit();
+}
