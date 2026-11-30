@@ -49,3 +49,10 @@ input[type=text], input[type=password], input[type=tel], select { width:100%; pa
 .sect { padding:10px 14px 4px; font-size:13px; font-weight:700; color:var(--g); text-transform:uppercase; }
 .offline { background:#fff3cd; color:#7a5c00; text-align:center; font-size:13px; padding:4px; }
 #toast { position:fixed; left:50%; bottom:90px; transform:translateX(-50%); background:#333; color:#fff; padding:10px 16px; border-radius:20px; font-size:14px; z-index:9; max-width:90%; }
+.compose.rec { align-items:center; }
+.compose .rt { flex:1; color:#c0392b; font-weight:600; }
+.compose .x { background:#e9efe9; color:#555; }
+.rdot { animation: blink 1s infinite; }
+@keyframes blink { 50% { opacity:.2; } }
+.b audio { width:230px; max-width:100%; height:40px; display:block; }
+.tk { color:var(--mut); } .tk.rd { color:#34b7f1; font-weight:700; }

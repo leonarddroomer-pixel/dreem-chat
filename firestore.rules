@@ -62,7 +62,9 @@ service cloud.firestore {
       allow update: if isOwner()
         || (resource.data.type == 'group' && isAdmin()
             && request.resource.data.type == 'group')
-        || (isMember() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastText', 'lastAt', 'lastFrom']));
+        || (isMember() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastText', 'lastAt', 'lastFrom', 'readBy'])
+            && (!('readBy' in request.resource.data)
+                || request.resource.data.readBy.diff(resource.data.get('readBy', {})).affectedKeys().hasOnly([request.auth.uid])));
       allow delete: if isOwner();
 
       match /messages/{msgId} {
@@ -72,7 +74,10 @@ service cloud.firestore {
           && request.resource.data.from == request.auth.uid
           && (request.auth.uid in chat().members || isOwner())
           && request.resource.data.text is string
-          && request.resource.data.text.size() <= 4000;
+          && request.resource.data.text.size() <= 4000
+          && (request.resource.data.get('type', 'text') == 'text'
+              || (request.resource.data.type == 'voice' && request.resource.data.audio is string
+                  && request.resource.data.audio.size() <= 900000));
         allow update, delete: if false;
       }
     }
