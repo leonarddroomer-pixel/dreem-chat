@@ -46,6 +46,21 @@ service cloud.firestore {
       allow read, write: if signedIn() && request.auth.uid == uid;
     }
 
+    // To-do tasks: visible to the person who made it and the person it is for; owner sees all.
+    match /tasks/{taskId} {
+      allow read: if isOwner() || (active() && request.auth.uid in resource.data.people);
+      allow create: if active()
+        && request.resource.data.createdBy == request.auth.uid
+        && request.auth.uid in request.resource.data.people
+        && request.resource.data.assignee in request.resource.data.people
+        && request.resource.data.text is string
+        && request.resource.data.text.size() <= 500;
+      allow update: if isOwner()
+        || (active() && request.auth.uid in resource.data.people
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'doneAt', 'doneBy', 'due']));
+      allow delete: if isOwner() || (active() && resource.data.createdBy == request.auth.uid);
+    }
+
     match /chats/{chatId} {
       function isMember() { return active() && request.auth.uid in resource.data.members; }
       function isAdmin() { return active() && request.auth.uid in resource.data.admins; }

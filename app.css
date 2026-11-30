@@ -56,3 +56,7 @@ input[type=text], input[type=password], input[type=tel], select { width:100%; pa
 @keyframes blink { 50% { opacity:.2; } }
 .b audio { width:230px; max-width:100%; height:40px; display:block; }
 .tk { color:var(--mut); } .tk.rd { color:#34b7f1; font-weight:700; }
+.mact { align-self:center; margin:2px 0 6px; }
+.mact button { border:0; border-radius:16px; padding:6px 14px; background:#fff; color:var(--g); font-weight:700; box-shadow:0 1px 3px #0002; }
+.task.late { background:#fdf0ef; } .task.late .small { color:var(--red); font-weight:600; }
+.task.done > div > div:first-child { text-decoration:line-through; color:var(--mut); }
