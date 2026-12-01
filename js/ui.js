@@ -157,10 +157,16 @@ function drawHome() {
     });
   } else if (tab === "admin") {
     const all = Object.values(S.state.staff).sort((a, b) => a.name.localeCompare(b.name));
-    m.innerHTML = `<div class="pad"><button class="btn" id="add">Add a person</button></div><div class="sect">Staff (${all.length})</div>` +
+    m.innerHTML = `<div class="pad"><button class="btn" id="add">Add a person</button><button class="btn sec" id="mds">⟳ Sync responsibilities from Master Data</button></div><div class="sect">Staff (${all.length})</div>` +
       all.map(p => `<div class="row" data-u="${p.uid}"><div class="av">${esc(initials(p.name))}</div><div class="t"><div class="n">${esc(p.name)}${p.active ? "" : '<span class="tag">inactive</span>'}</div>
         <div class="s">${esc(p.staffId)} · ${esc(p.role)}${p.canCreateGroups ? " · can create groups" : ""} · ${esc((p.companyIds || []).join(", "))}</div></div></div>`).join("");
     document.getElementById("add").onclick = () => push({ name: "addStaff", tab });
+    document.getElementById("mds").onclick = async ev => {
+      ev.target.disabled = true; toast("Reading the Master Data sheet…");
+      try { const r = await S.callApi("syncDuties"); toast(`Matched ${r.matched.length}` + (r.unmatched.length ? ` · not in Master Data: ${r.unmatched.join(", ")}` : "")); }
+      catch (e) { toast(friendly(e)); }
+      ev.target.disabled = false;
+    };
     m.querySelectorAll("[data-u]").forEach(r => r.onclick = () => push({ name: "editStaff", uid: r.dataset.u, tab }));
   }
 }
@@ -404,7 +410,8 @@ async function drawEditStaff() {
   h(`<header><button id="bk">←</button><h1>${esc(p.name)}</h1></header><main class="pad">
     <div class="small">Staff ID: ${esc(p.staffId)}</div>
     <label>Name</label><input id="n" type="text" value="${esc(p.name)}">
-    <label>Responsible for (the AI gives matching to-dos to this person)</label><input id="du" type="text" maxlength="200" placeholder="e.g. Packshed, packing, QC" value="${esc(p.duties || "")}">
+    ${p.mdDuties ? `<label>From Master Data (${esc(p.personCode || "")})</label><div class="small">${esc(p.mdDuties)}</div>` : ""}
+    <label>Extra responsibilities (the AI gives matching to-dos to this person)</label><input id="du" type="text" maxlength="200" placeholder="e.g. Packshed, packing, QC" value="${esc(p.duties || "")}">
     <label>Business</label>${comps.map(c => `<div class="check" style="padding-left:0"><input type="checkbox" data-co="${c.id}" ${(p.companyIds || []).includes(c.id) ? "checked" : ""}> ${esc(c.name)}</div>`).join("")}
     ${own ? "" : `<label>Role</label><select id="r"><option value="member">Member</option><option value="manager" ${p.role === "manager" ? "selected" : ""}>Manager</option></select>
     <div class="check" style="padding-left:0"><input type="checkbox" id="cg" ${p.canCreateGroups ? "checked" : ""}> Can create groups</div>`}
