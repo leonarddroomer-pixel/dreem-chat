@@ -404,6 +404,7 @@ async function drawEditStaff() {
   h(`<header><button id="bk">←</button><h1>${esc(p.name)}</h1></header><main class="pad">
     <div class="small">Staff ID: ${esc(p.staffId)}</div>
     <label>Name</label><input id="n" type="text" value="${esc(p.name)}">
+    <label>Responsible for (the AI gives matching to-dos to this person)</label><input id="du" type="text" maxlength="200" placeholder="e.g. Packshed, packing, QC" value="${esc(p.duties || "")}">
     <label>Business</label>${comps.map(c => `<div class="check" style="padding-left:0"><input type="checkbox" data-co="${c.id}" ${(p.companyIds || []).includes(c.id) ? "checked" : ""}> ${esc(c.name)}</div>`).join("")}
     ${own ? "" : `<label>Role</label><select id="r"><option value="member">Member</option><option value="manager" ${p.role === "manager" ? "selected" : ""}>Manager</option></select>
     <div class="check" style="padding-left:0"><input type="checkbox" id="cg" ${p.canCreateGroups ? "checked" : ""}> Can create groups</div>`}
@@ -414,7 +415,7 @@ async function drawEditStaff() {
     <div class="err" id="e"></div></main>`);
   document.getElementById("bk").onclick = () => history.back();
   document.getElementById("sv").onclick = async () => {
-    const patch = { name: val("n"), companyIds: [...document.querySelectorAll("[data-co]:checked")].map(x => x.dataset.co) };
+    const patch = { name: val("n"), duties: val("du").slice(0, 200), companyIds: [...document.querySelectorAll("[data-co]:checked")].map(x => x.dataset.co) };
     if (!own) { patch.role = document.getElementById("r").value; patch.canCreateGroups = document.getElementById("cg").checked; }
     try { await S.updateStaff(p.uid, patch); toast("Saved"); history.back(); } catch (e) { document.getElementById("e").textContent = friendly(e); }
   };
