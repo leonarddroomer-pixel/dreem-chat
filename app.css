@@ -92,3 +92,5 @@ input[type=text], input[type=password], input[type=tel], select { width:100%; pa
 .task .mini { border:0; border-radius:14px; padding:6px 12px; background:#e7f3ee; color:var(--g); font-weight:700; flex:none; align-self:center; }
 .b .ackb { display:block; margin:6px 0 2px; border:0; border-radius:14px; padding:6px 14px; background:var(--g2); color:#fff; font-weight:700; }
 .b .seen { color:#2e7d4f; font-weight:600; } .b .unseen { color:#b26a00; font-weight:600; }
+.archbar { padding:12px 14px; background:#f0f2f5; color:var(--mut); font-size:14px; text-align:center; padding-bottom:calc(12px + env(safe-area-inset-bottom)); }
+.row.arch .n { color:var(--mut); font-weight:600; }
