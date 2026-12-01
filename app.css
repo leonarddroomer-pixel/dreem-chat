@@ -111,3 +111,5 @@ input[type=text], input[type=password], input[type=tel], select { width:100%; pa
 .buy.done { opacity:.65; }
 .tag.urg { background:#b00; color:#fff; }
 .mact button + button { margin-left:6px; }
+.note .small.rem { color:var(--g); font-weight:600; }
+.note .small.late { color:#b00; font-weight:600; }
