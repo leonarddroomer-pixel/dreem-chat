@@ -31,7 +31,9 @@ main { flex:1; overflow-y:auto; -webkit-overflow-scrolling:touch; }
 .more { align-self:center; border:0; background:#fff; border-radius:12px; padding:4px 12px; color:var(--g); }
 .compose { display:flex; gap:8px; padding:8px; padding-bottom:calc(8px + env(safe-area-inset-bottom)); background:#f0f2f5; }
 .compose textarea { flex:1; resize:none; border:0; border-radius:20px; padding:10px 14px; font:inherit; max-height:120px; }
-.compose button { width:46px; height:46px; border-radius:50%; border:0; background:var(--g2); color:#fff; font-size:20px; flex:none; }
+.compose button { width:46px; height:46px; border-radius:50%; border:0; background:var(--g2); color:#fff; font-size:20px; flex:none; display:grid; place-items:center; padding:0; outline:none; -webkit-tap-highlight-color:transparent; }
+.compose button svg { width:24px; height:24px; fill:currentColor; }
+button { -webkit-tap-highlight-color:transparent; }
 .pad { padding:18px; }
 label { display:block; font-size:14px; color:var(--mut); margin:12px 0 4px; }
 input[type=text], input[type=password], input[type=tel], select { width:100%; padding:11px; font:inherit; border:1px solid #ccc; border-radius:8px; background:#fff; }
