@@ -6,6 +6,7 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": 
 const initials = n => String(n || "?").split(/\s+/).map(w => w[0]).join("").slice(0, 2).toUpperCase();
 const h = html => { $app.innerHTML = html; };
 let view = { name: "boot" };
+let showArchived = false;
 let tasks = [], unsubTasks = null, taskScope = "mine", lists = [], unsubLists = null, listSel = "all";
 // Drawn icons (emoji look different on every phone).
 const ICON_MIC = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>`;
@@ -147,15 +148,19 @@ function drawHome() {
   const fab = document.getElementById("fab"); if (fab) fab.onclick = () => push({ name: "newGroup", tab });
   const m = document.getElementById("m");
   if (tab === "chats") {
-    m.innerHTML = S.state.chats.length ? S.state.chats.map(c => {
+    // Archived groups are hidden; the owner can open them from the "Archived groups" row at the bottom.
+    const arch = S.state.chats.filter(c => c.archived), list = S.state.chats.filter(c => !c.archived).concat(showArchived ? arch : []);
+    m.innerHTML = (list.length ? list.map(c => {
       const un = S.isUnread(c), title = S.chatTitle(c);
       const notMember = !c.members.includes(me.uid);
       const last = c.lastText ? (c.lastFrom === me.uid ? "You: " : c.type === "group" ? (S.state.staff[c.lastFrom]?.name?.split(" ")[0] || "") + ": " : "") + c.lastText : (c.type === "group" ? "New group" : "New chat");
       return `<div class="row ${un ? "unread" : ""}" data-c="${c.id}"><div class="av">${c.type === "group" ? "👥" : esc(initials(title))}</div>
-        <div class="t"><div class="n">${esc(title)}${notMember ? '<span class="tag">owner view</span>' : ""}</div><div class="s">${esc(last)}</div></div>
+        <div class="t"><div class="n">${esc(title)}${c.archived ? '<span class="tag">archived</span>' : ""}${notMember ? '<span class="tag">owner view</span>' : ""}</div><div class="s">${esc(last)}</div></div>
         <div class="when">${when(S.tsMs(c.lastAt))}<br>${un ? '<span class="dot"></span>' : ""}</div></div>`;
-    }).join("") : `<div class="pad small">No chats yet. Go to <b>People</b> to message someone${S.canCreateGroups() ? ", or tap ＋ to make a group" : ""}.</div>`;
+    }).join("") : `<div class="pad small">No chats yet. Go to <b>People</b> to message someone${S.canCreateGroups() ? ", or tap ＋ to make a group" : ""}.</div>`)
+      + (S.isOwner() && arch.length ? `<div class="row arch" id="sa"><div class="av">🗄</div><div class="t"><div class="n">${showArchived ? "Hide" : "Show"} archived groups (${arch.length})</div></div></div>` : "");
     m.querySelectorAll("[data-c]").forEach(r => r.onclick = () => push({ name: "chat", id: r.dataset.c, tab }));
+    const sa = document.getElementById("sa"); if (sa) sa.onclick = () => { showArchived = !showArchived; render(); };
   } else if (tab === "todo") {
     drawTodo(m);
   } else if (tab === "people") {
@@ -192,7 +197,8 @@ function drawChat() {
     <div class="attach" id="att" hidden><button data-pick="fcam">📷 Take photo</button><button data-pick="fimg">🖼️ Photo from phone</button><button data-pick="fdoc">📄 Document</button></div>
     <div class="upbar" id="upb" hidden><div id="upf"></div></div>
     <input type="file" id="fcam" accept="image/*" capture="environment" hidden><input type="file" id="fimg" accept="image/*" multiple hidden><input type="file" id="fdoc" hidden>
-    <div class="compose" id="cmp"><button id="clip" class="x" title="Photo or file">${ICON_CLIP}</button><textarea id="tx" rows="1" placeholder="Message"></textarea><button id="sd" title="Voice note">${ICON_MIC}</button></div>
+    ${c.archived ? `<div class="archbar">🗄 This group is archived – read only.${S.isOwner() ? " Restore it under ⓘ." : ""}</div>` : ""}
+    <div class="compose" id="cmp" ${c.archived ? "hidden" : ""}><button id="clip" class="x" title="Photo or file">${ICON_CLIP}</button><textarea id="tx" rows="1" placeholder="Message"></textarea><button id="sd" title="Voice note">${ICON_MIC}</button></div>
     <div class="compose rec" id="rec" hidden><button id="rx" class="x" title="Cancel">✕</button><div class="rt"><span class="rdot"></span><span id="rtm">0:00</span><span class="small">Recording – tap ➤ to send</span></div><button id="rs" title="Send voice note">${ICON_SEND}</button></div>`);
   drawChatHeader();
   wireTabs();
@@ -454,13 +460,20 @@ function drawInfo() {
       ${canEdit && p.uid !== S.state.me.uid ? `<button class="btn sec" style="width:auto;margin:0;padding:6px 10px" data-adm="${p.uid}" data-on="${adm ? 1 : 0}">${adm ? "Remove admin" : "Make admin"}</button>
       <button class="btn red" style="width:auto;margin:0;padding:6px 10px" data-rm="${p.uid}">Remove</button>` : ""}</div>`; }).join("")}
     ${canEdit && others.length ? `<div class="sect">Add people</div>` + others.map(p => `<div class="row" data-add="${p.uid}"><div class="av">＋</div><div class="t"><div class="n">${esc(p.name)}</div></div></div>`).join("") : ""}
-    ${S.isOwner() ? `<div class="small pad">As owner you are admin of every group, even when you are not a member.</div>` : ""}</main>`);
+    ${S.isOwner() ? `<div class="small pad">As owner you are admin of every group, even when you are not a member.</div>
+      <div class="pad"><button class="btn ${c.archived ? "sec" : "red"}" id="arc">${c.archived ? "♻ Restore group" : "🗄 Archive group"}</button>
+      <div class="small">Archiving hides the group from everyone and stops new messages. All messages, photos and to-dos are kept, and you can restore it any time.</div></div>` : ""}</main>`);
   document.getElementById("bk").onclick = () => history.back();
   const act = async p => { try { await p; } catch (e) { toast(friendly(e)); } };
   const rn = document.getElementById("rn"); if (rn) rn.onclick = () => act(S.renameGroup(c.id, val("gn"))).then(() => toast("Renamed"));
   document.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => confirm("Remove from group?") && act(S.removeMember(c.id, b.dataset.rm)));
   document.querySelectorAll("[data-adm]").forEach(b => b.onclick = () => act(b.dataset.on === "1" ? S.removeAdmin(c.id, b.dataset.adm) : S.makeAdmin(c.id, b.dataset.adm)));
   document.querySelectorAll("[data-add]").forEach(b => b.onclick = () => act(S.addMember(c.id, b.dataset.add)));
+  const arc = document.getElementById("arc");
+  if (arc) arc.onclick = async () => {
+    if (!c.archived && !confirm(`Archive "${c.name}"? It disappears from everyone's chats and nobody can post in it. You can restore it later.`)) return;
+    try { await S.archiveGroup(c.id, !c.archived); toast(c.archived ? "Group restored" : "Group archived"); go({ name: "home", tab: "chats" }); } catch (e) { toast(friendly(e)); }
+  };
 }
 
 // ---------- admin: add / edit staff ----------
