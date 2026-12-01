@@ -295,7 +295,8 @@ export async function createTask({ chat, msgId, text, assignee, due, listId }) {
   await b.commit();
   // Tell the person: through the chat (push to its members), or directly if the to-do was made outside a chat.
   if (chat) notifyServer(chat.id, mref.id);
-  else if (assignee !== uid) callApi("taskPush", { taskId: ref.id }).catch(() => {});
+  // Someone outside the chat (or no chat at all): push straight to them.
+  if (assignee !== uid && (!chat || !chat.members.includes(assignee))) callApi("taskPush", { taskId: ref.id }).catch(() => {});
   return ref.id;
 }
 // The person it is for taps "Got it" so the sender knows it has been seen.
