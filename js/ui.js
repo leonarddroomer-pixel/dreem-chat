@@ -212,11 +212,15 @@ function drawChat() {
     if (!files.length) return;
     if (!navigator.onLine) return toast("No signal – photos and files need signal to send.");
     const cur = S.state.chats.find(x => x.id === view.id), txe = document.getElementById("tx");
-    const caption = txe.value; txe.value = ""; txe.style.height = "";
+    const items = files.map(f => ({ f, kind: id === "fdoc" && !/^image\//.test(f.type) ? "file" : "image" }));
+    // Preview with a description box per photo/file (like WhatsApp); anything already typed fills the first box.
+    const capts = await describeFiles(items, txe.value);
+    if (!capts) return;
+    txe.value = ""; txe.style.height = "";
     const bar = document.getElementById("upb"), fill = document.getElementById("upf");
-    for (const [i, f] of files.entries()) {
+    for (const [i, it] of items.entries()) {
       bar.hidden = false; fill.style.width = "0%";
-      try { await S.sendAttachment(cur, f, id === "fdoc" && !/^image\//.test(f.type) ? "file" : "image", i === 0 ? caption : "", p => { fill.style.width = Math.round(p * 100) + "%"; }); }
+      try { await S.sendAttachment(cur, it.f, it.kind, capts[i] || "", p => { fill.style.width = Math.round(p * 100) + "%"; }); }
       catch (err) { toast(friendly(err)); }
     }
     bar.hidden = true;
@@ -301,6 +305,23 @@ function ticks(c, m) {
   if (!r.of || !r.read) return `<span title="Sent">✓</span>`;
   if (r.read < r.of) return `<span class="tk" title="Read by ${r.read} of ${r.of}">✓✓ ${r.read}/${r.of}</span>`;
   return `<span class="tk rd" title="Read">✓✓</span>`;
+}
+
+// Photo/file preview: one "Describe this photo" box per item. Resolves with the descriptions, or null on Cancel.
+function describeFiles(items, first) {
+  return new Promise(resolve => {
+    const urls = items.map(it => it.kind === "image" ? URL.createObjectURL(it.f) : null);
+    const pv = document.createElement("div"); pv.className = "pv";
+    pv.innerHTML = `<header><button id="pvx">✕</button><h1>Send ${items.length} ${items.every(i => i.kind === "image") ? (items.length > 1 ? "photos" : "photo") : (items.length > 1 ? "files" : "file")}</h1></header>
+      <main>${items.map((it, i) => `<div class="pvi">${urls[i] ? `<img src="${urls[i]}" alt="">` : `<div class="pvf">📄 ${esc(it.f.name || "file")}</div>`}
+        <textarea data-i="${i}" rows="2" placeholder="${it.kind === "image" ? "Describe this photo (e.g. block, what it shows, who must act)…" : "Add a description…"}">${i === 0 ? esc(first || "") : ""}</textarea></div>`).join("")}</main>
+      <div class="pvb"><button class="btn sec" id="pvc">Cancel</button><button class="btn" id="pvs">Send</button></div>`;
+    document.body.appendChild(pv);
+    const done = v => { urls.forEach(u => u && URL.revokeObjectURL(u)); pv.remove(); resolve(v); };
+    pv.querySelector("#pvx").onclick = pv.querySelector("#pvc").onclick = () => done(null);
+    pv.querySelector("#pvs").onclick = () => done([...pv.querySelectorAll("textarea")].map(t => t.value.trim()));
+    const t0 = pv.querySelector("textarea"); if (t0 && matchMedia("(pointer:fine)").matches) t0.focus();
+  });
 }
 
 // Under a "📌 To-do for…" message: the person it is for taps "Got it"; the sender sees "✓ seen".
