@@ -71,3 +71,15 @@ input[type=text], input[type=password], input[type=tel], select { width:100%; pa
 .sug .sbtn { display:flex; gap:6px; margin-top:6px; }
 .sug .sbtn button { flex:1; border:0; border-radius:14px; padding:6px 8px; background:#fff; color:var(--g); font-weight:700; box-shadow:0 1px 2px #0002; }
 .sug .sbtn button[data-a="add"] { background:var(--g); color:#fff; }
+#map { height:45vh; min-height:240px; background:#dde3e8; }
+.pin { background:#1e88e5; color:#fff; font:600 12px system-ui, sans-serif; padding:2px 7px; border-radius:10px; white-space:nowrap; box-shadow:0 1px 3px #0006; transform:translate(-50%, -130%); }
+.pin.old { background:#888; }
+.s.old { color:var(--red); }
+.row .mini { border:0; border-radius:14px; padding:6px 12px; background:#e7f3ee; color:var(--g); font-weight:700; flex:none; }
+.compose .x svg { fill:#667781; }
+.attach { display:flex; gap:6px; padding:6px 8px 0; background:#f0f2f5; flex-wrap:wrap; }
+.attach button { flex:1; min-width:30%; border:0; border-radius:12px; padding:10px 6px; background:#fff; font-size:14px; font-weight:600; color:#333; box-shadow:0 1px 2px #0002; }
+.upbar { height:4px; background:#dfe5e1; } .upbar > div { height:100%; width:0; background:var(--g2); transition:width .2s; }
+.b img.ph { display:block; max-width:100%; width:260px; height:auto; border-radius:8px; margin:-2px -2px 4px; background:#ddd; }
+.b a.file { display:block; padding:8px 10px; background:#0000000d; border-radius:8px; color:inherit; text-decoration:none; font-weight:600; word-break:break-all; }
+.b .cap { margin-top:2px; white-space:pre-wrap; }
