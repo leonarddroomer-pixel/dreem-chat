@@ -318,6 +318,53 @@ export async function setTaskDone(task, done) {
   await b.commit();
 }
 
+// ---------- buy list ----------
+// Anyone adds what must be bought; whoever buys it ticks it off ("Bought" or "Not needed").
+// Shows all open items plus what was done in the last 14 days. Moved here from the QC app on 01/12/2026.
+export function watchBuy(cb) {
+  let open = [], done = [];
+  const out = () => cb(open.concat(done.filter(x => x.status !== "open")));
+  const map = s => s.docs.map(d => ({ id: d.id, ...d.data(TS) }));
+  const u1 = onSnapshot(query(collection(db, "buy"), where("status", "==", "open")), s => { open = map(s); out(); });
+  const u2 = onSnapshot(query(collection(db, "buy"), where("doneAt", ">=", new Date(Date.now() - 14 * 864e5))), s => { done = map(s); out(); });
+  return () => { u1(); u2(); };
+}
+export async function createBuy({ chat, msgId, what, qty, forr, urgent, notes, buyer }) {
+  const uid = state.user.uid;
+  what = String(what || "").trim(); if (!what) throw new Error("Write what must be bought.");
+  qty = String(qty || "").trim();
+  const b = writeBatch(db), ref = doc(collection(db, "buy"));
+  b.set(ref, {
+    what: what.slice(0, 200), qty: qty.slice(0, 60), forr: forr || "", urgent: !!urgent, notes: String(notes || "").trim().slice(0, 500),
+    by: uid, byName: state.me.name, buyer: buyer || null, status: "open", chatId: chat?.id || null, msgId: msgId || null,
+    companyId: chat?.companyId || state.me.companyIds?.[0] || null, siteId: null, createdAt: serverTimestamp(), doneAt: null, doneBy: null
+  });
+  let mref = null;
+  if (chat) {
+    const line = `🛒 To buy: ${what}` + (qty ? ` · ${qty}` : "") + (urgent ? " (urgent)" : "") + (buyer ? ` – for ${buyer === uid ? "me" : state.staff[buyer]?.name || ""} to buy` : "");
+    mref = doc(collection(db, "chats", chat.id, "messages"));
+    b.set(mref, { from: uid, type: "text", text: line.slice(0, 4000), at: serverTimestamp(), companyId: chat.companyId || null, siteId: null, buyId: ref.id });
+    b.update(doc(db, "chats", chat.id), { lastText: line.slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
+  }
+  await b.commit();
+  if (chat) notifyServer(chat.id, mref.id);
+  callApi("buyPush", { buyId: ref.id }).catch(() => {});
+  return ref.id;
+}
+// op: "bought" or "no" (not needed any more). Posts back into the chat it came from and tells the person who asked.
+export async function setBuyDone(item, op) {
+  const uid = state.user.uid, b = writeBatch(db);
+  b.update(doc(db, "buy", item.id), { status: op === "bought" ? "bought" : "no", doneAt: serverTimestamp(), doneBy: uid, doneName: state.me.name });
+  const chat = item.chatId && state.chats.find(c => c.id === item.chatId);
+  if (chat && !chat.archived && (chat.members.includes(uid) || isOwner())) {
+    const line = op === "bought" ? `🛒✅ ${state.me.name} bought: ${item.what}` : `🛒 Not needed any more: ${item.what} (${state.me.name})`;
+    b.set(doc(collection(db, "chats", chat.id, "messages")), { from: uid, type: "text", text: line.slice(0, 4000), at: serverTimestamp(), companyId: chat.companyId || null, siteId: null, buyId: item.id });
+    b.update(doc(db, "chats", chat.id), { lastText: line.slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
+  }
+  await b.commit();
+  if (item.by !== uid) callApi("buyPush", { buyId: item.id }).catch(() => {});
+}
+
 // ---------- server (push notifications, AI to-do suggestions, PIN reset) ----------
 export async function callApi(action, data = {}) {
   if (!state.user) throw new Error("Not signed in");
