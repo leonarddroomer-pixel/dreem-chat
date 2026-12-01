@@ -9,7 +9,7 @@ import {
 import {
   initializeFirestore, connectFirestoreEmulator, persistentLocalCache, persistentMultipleTabManager,
   doc, getDoc, setDoc, updateDoc, collection, query, where, orderBy, limit,
-  onSnapshot, serverTimestamp, writeBatch, arrayUnion, arrayRemove, getDocs, startAfter
+  onSnapshot, serverTimestamp, writeBatch, arrayUnion, arrayRemove, getDocs, startAfter, deleteDoc
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
 
 // Developer testing only: open the app with ?emu=1 to use local Firebase emulators.
@@ -364,6 +364,24 @@ export async function setBuyDone(item, op) {
   await b.commit();
   if (item.by !== uid) callApi("buyPush", { buyId: item.id }).catch(() => {});
 }
+
+// ---------- personal notes ----------
+// Private to each person (nobody else, not even the owner, can read them). A note can have a reminder time;
+// the server pushes it within ~5 minutes of that time (Cloud Scheduler job "dreem-chat-note-reminders").
+export function watchNotes(cb) {
+  const q = query(collection(db, "notes"), where("owner", "==", state.user.uid));
+  return onSnapshot(q, snap => cb(snap.docs.map(d => ({ id: d.id, ...d.data(TS) }))));
+}
+// keep: a reminder that already went off and was not changed (stays as "reminded", not sent again).
+export async function saveNote(id, { text, remindAt, keep }) {
+  text = String(text || "").trim(); if (!text) throw new Error("Write something first.");
+  const r = keep ? new Date(keep) : remindAt ? new Date(remindAt) : null;
+  const data = { text: text.slice(0, 10000), remindAt: r, pending: !keep && !!r && r.getTime() > Date.now() - 60000, updatedAt: serverTimestamp() };
+  if (!keep) data.remindedAt = null;
+  if (id) await updateDoc(doc(db, "notes", id), data);
+  else await setDoc(doc(collection(db, "notes")), { ...data, owner: state.user.uid, createdAt: serverTimestamp() });
+}
+export const deleteNote = id => deleteDoc(doc(db, "notes", id));
 
 // ---------- server (push notifications, AI to-do suggestions, PIN reset) ----------
 export async function callApi(action, data = {}) {
