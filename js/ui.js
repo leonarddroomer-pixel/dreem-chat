@@ -349,7 +349,7 @@ async function playVoice(el, m) {
     a.onplay = () => { btn.textContent = "❚❚"; };
     a.onpause = () => { btn.textContent = "▶"; };
     a.ontimeupdate = () => { const d = isFinite(a.duration) && a.duration > 0 ? a.duration : total || 1; bar.style.width = Math.min(100, a.currentTime / d * 100) + "%"; tm.textContent = S.fmtSecs(a.currentTime); };
-    a.onended = () => { btn.textContent = "▶"; bar.style.width = "0%"; tm.textContent = S.fmtSecs(total); vplay.id = null; vplay.audio = null; URL.revokeObjectURL(vplay.url); };
+    a.onended = () => { btn.textContent = "▶"; bar.style.width = "0%"; tm.textContent = S.fmtSecs(total); vplay.id = null; vplay.audio = null; URL.revokeObjectURL(vplay.url); drawMessages(lastList); };
     await a.play();
   } catch (e) { btn.textContent = "▶"; toast("This phone can't play that voice note."); }
 }
