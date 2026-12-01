@@ -13,6 +13,7 @@ const ICON_MIC = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 
 const ICON_SEND = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.4 20.4 21 12 3.4 3.6 3.4 10.2 15 12 3.4 13.8z"/></svg>`;
 const ICON_CLIP = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 6.5v10a4.5 4.5 0 0 1-9 0V5a3 3 0 0 1 6 0v10.5a1.5 1.5 0 0 1-3 0V6.5H9v9a3 3 0 0 0 6 0V5a4.5 4.5 0 0 0-9 0v11.5a6 6 0 0 0 12 0v-10h-1.5z"/></svg>`;
 let unsubMsgs = null, suggestions = [], unsubSug = null, buys = [], unsubBuy = null, notes = [], unsubNotes = null;
+let replyTo = null, fwdMsg = null;
 const BUYFOR = ["Packshed", "Farm", "Workshop", "Office", "Cleaning", "Other"];
 
 function toast(msg) {
@@ -79,7 +80,7 @@ async function boot() {
 
 function render() {
   ({ setup: drawSetup, login: drawLogin, home: drawHome, chat: drawChat, newGroup: drawNewGroup,
-     info: drawInfo, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe }[view.name] || (() => {}))();
+     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe }[view.name] || (() => {}))();
 }
 function go(v) { if (rec && v.name !== "chat") { rec.cancel = true; rec.mr.stop(); } if (unsubMsgs && v.name !== "chat") { unsubMsgs(); unsubMsgs = null; } view = v; render(); }
 window.addEventListener("popstate", () => { if (view.name !== "home" && S.state.me) go({ name: "home", tab: view.tab || "chats" }); });
@@ -208,6 +209,7 @@ function drawChat() {
     <div class="upbar" id="upb" hidden><div id="upf"></div></div>
     <input type="file" id="fcam" accept="image/*" capture="environment" hidden><input type="file" id="fimg" accept="image/*" multiple hidden><input type="file" id="fdoc" hidden>
     ${c.archived ? `<div class="archbar">🗄 This group is archived – read only.${S.isOwner() ? " Restore it under ⓘ." : ""}</div>` : ""}
+    <div class="rbar" id="rbar" hidden></div>
     <div class="compose" id="cmp" ${c.archived ? "hidden" : ""}><button id="clip" class="x" title="Photo or file">${ICON_CLIP}</button><textarea id="tx" rows="1" placeholder="Message"></textarea><button id="sd" title="Voice note">${ICON_MIC}</button></div>
     <div class="compose rec" id="rec" hidden><button id="rx" class="x" title="Cancel">✕</button><div class="rt"><span class="rdot"></span><span id="rtm">0:00</span><span class="small">Recording – tap ➤ to send</span></div><button id="rs" title="Send voice note">${ICON_SEND}</button></div>`);
   drawChatHeader();
@@ -227,22 +229,25 @@ function drawChat() {
     const capts = await describeFiles(items, txe.value);
     if (!capts) return;
     txe.value = ""; txe.style.height = "";
+    const rp = replyFor(); setReply(null);
     const bar = document.getElementById("upb"), fill = document.getElementById("upf");
     for (const [i, it] of items.entries()) {
       bar.hidden = false; fill.style.width = "0%";
-      try { await S.sendAttachment(cur, it.f, it.kind, capts[i] || "", p => { fill.style.width = Math.round(p * 100) + "%"; }); }
+      try { await S.sendAttachment(cur, it.f, it.kind, capts[i] || "", p => { fill.style.width = Math.round(p * 100) + "%"; }, i === 0 ? rp : null); }
       catch (err) { toast(friendly(err)); }
     }
     bar.hidden = true;
   });
   const inf = document.getElementById("inf"); if (inf) inf.onclick = () => push({ name: "info", id: c.id, tab: view.tab });
   const tx = document.getElementById("tx");
-  const send = () => { const cur = S.state.chats.find(x => x.id === view.id); S.sendText(cur, tx.value); tx.value = ""; tx.style.height = ""; sd.blur(); tx.focus(); };
+  const send = () => { const cur = S.state.chats.find(x => x.id === view.id); if (!tx.value.trim()) return; S.sendText(cur, tx.value, replyFor()); setReply(null); tx.value = ""; tx.style.height = ""; sd.blur(); tx.focus(); };
   const sd = document.getElementById("sd");
   const setBtn = () => { const has = !!tx.value.trim(); sd.innerHTML = has ? ICON_SEND : ICON_MIC; sd.title = has ? "Send" : "Voice note"; };
   sd.onclick = () => tx.value.trim() ? (send(), setBtn()) : startVoice();
   tx.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && window.matchMedia("(pointer:fine)").matches) { e.preventDefault(); send(); setBtn(); } });
   tx.addEventListener("input", () => { tx.style.height = ""; tx.style.height = Math.min(tx.scrollHeight, 120) + "px"; setBtn(); });
+  showReply();
+  wireSwipe(document.getElementById("ms"));
   older = []; cursor = null;
   if (unsubMsgs) unsubMsgs();
   unsubMsgs = S.watchMessages(c.id, (list, cur) => { if (!older.length) cursor = cur; drawMessages(list); S.markRead(c.id).catch(() => {}); });
@@ -269,7 +274,9 @@ function drawMessages(list) {
       : m.type === "image" ? `<a href="${esc(m.url)}" target="_blank" rel="noopener"><img class="ph" src="${esc(m.url)}" loading="lazy" alt="Photo" ${m.w ? `width="${m.w}" height="${m.h}"` : ""}></a>${cap}`
       : m.type === "file" ? `<a class="file" href="${esc(m.url)}" target="_blank" rel="noopener">📄 ${esc(m.name)}<span class="small"> · ${Math.max(1, Math.round((m.size || 0) / 1024))} KB</span></a>${cap}`
       : esc(m.text);
-    out += `<div class="b ${mine ? "me" : ""}" data-mid="${m.id}">${!mine && c?.type === "group" ? `<div class="who">${esc(S.state.staff[m.from]?.name || "")}</div>` : ""}${body}
+    const fwd = m.fwd ? `<div class="fwd">↪ Forwarded</div>` : "";
+    const quote = m.reply ? `<div class="rq" data-jump="${esc(m.reply.id)}"><b>${esc(nameOf(m.reply.from))}</b><span>${esc(m.reply.text)}</span></div>` : "";
+    out += `<div class="b ${mine ? "me" : ""}" data-mid="${m.id}">${!mine && c?.type === "group" ? `<div class="who">${esc(S.state.staff[m.from]?.name || "")}</div>` : ""}${fwd}${quote}${body}
       ${taskLine(m)}<div class="meta">${ms_ ? new Date(ms_).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""} ${mine && c ? ticks(c, m) : ""}</div></div>`;
     // AI suggestion: shown to everyone in the chat; anyone can add it (for anyone, via "Change") or dismiss it.
     const sg = suggestions.find(x => x.msgId === m.id);
@@ -292,14 +299,25 @@ function drawMessages(list) {
   });
   ms.querySelectorAll("[data-vn]").forEach(el => el.querySelector(".vp").onclick = ev => { ev.stopPropagation(); playVoice(el, older.concat(lastList).find(x => x.id === el.dataset.vn)); });
   ms.querySelectorAll("[data-mid]").forEach(el => el.onclick = e => {
+    const j = e.target.closest("[data-jump]");
+    if (j) return jumpTo(ms, j.dataset.jump);
     if (e.target.closest(".vn") || e.target.closest("a")) return;
-    const msg = older.concat(lastList).find(x => x.id === el.dataset.mid); if (!msg || msg.taskId) return;
+    const msg = older.concat(lastList).find(x => x.id === el.dataset.mid); if (!msg) return;
+    const open = el.nextElementSibling?.classList.contains("mact");
     ms.querySelectorAll(".mact").forEach(x => x.remove());
+    if (open) return;
+    const cur = S.state.chats.find(x => x.id === view.id);
     const bar = document.createElement("div"); bar.className = "mact";
-    bar.innerHTML = `<button data-x="t">📌 Add to to-do list</button><button data-x="b">🛒 Add to buy list</button>`;
+    bar.innerHTML = (cur?.archived ? "" : `<button data-x="r">↩ Reply</button>`) + `<button data-x="f">↪ Forward</button><button data-x="s">📤 WhatsApp / share</button>`
+      + (msg.taskId ? "" : `<button data-x="t">📌 Add to to-do list</button><button data-x="b">🛒 Add to buy list</button>`);
     const said = msg.type === "voice" ? (msg.transcript || "Voice note – ") : msg.text;
-    bar.querySelector('[data-x="t"]').onclick = ev => { ev.stopPropagation(); push({ name: "newTask", chatId: view.id, msgId: msg.id, text: msg.type === "voice" && !msg.transcript ? "Voice note – " : said, tab: "chats" }); };
-    bar.querySelector('[data-x="b"]').onclick = ev => { ev.stopPropagation(); push({ name: "newBuy", chatId: view.id, msgId: msg.id, text: msg.type === "voice" && !msg.transcript ? "" : said, tab: "chats" }); };
+    const prep = prepShare(msg); // fetch the photo / voice note now so the phone's share sheet opens straight away
+    const on = (x, f) => { const b = bar.querySelector(`[data-x="${x}"]`); if (b) b.onclick = ev => { ev.stopPropagation(); f(); }; };
+    on("r", () => { bar.remove(); setReply(msg); });
+    on("f", () => { fwdMsg = msg; push({ name: "forward", from: view.id, tab: "chats" }); });
+    on("s", () => { bar.remove(); shareOut(msg, prep); });
+    on("t", () => push({ name: "newTask", chatId: view.id, msgId: msg.id, text: msg.type === "voice" && !msg.transcript ? "Voice note – " : said, tab: "chats" }));
+    on("b", () => push({ name: "newBuy", chatId: view.id, msgId: msg.id, text: msg.type === "voice" && !msg.transcript ? "" : said, tab: "chats" }));
     el.after(bar);
   });
   const more = document.getElementById("more");
@@ -308,6 +326,100 @@ function drawMessages(list) {
   };
   if (atBottom || !drawMessages._done) ms.scrollTop = ms.scrollHeight;
   drawMessages._done = true;
+}
+
+// ---------- reply, forward, share ----------
+const nameOf = uid => uid === S.state.me?.uid ? "You" : S.state.staff[uid]?.name || "";
+const replyFor = () => replyTo && replyTo.chatId === view.id ? replyTo.msg : null;
+function setReply(msg) {
+  replyTo = msg ? { chatId: view.id, msg } : null;
+  showReply();
+  if (msg) document.getElementById("tx")?.focus();
+}
+function showReply() {
+  const el = document.getElementById("rbar"); if (!el) return;
+  const m = replyFor();
+  if (!m) { el.hidden = true; el.innerHTML = ""; return; }
+  el.hidden = false;
+  el.innerHTML = `<div class="rq"><b>${esc(nameOf(m.from))}</b><span>${esc(S.msgSnippet(m).slice(0, 200))}</span></div><button id="rbx" title="Cancel reply">✕</button>`;
+  el.querySelector("#rbx").onclick = () => setReply(null);
+}
+// Tap a reply quote → scroll to the original message and flash it.
+function jumpTo(ms, id) {
+  const t = [...ms.querySelectorAll("[data-mid]")].find(x => x.dataset.mid === id);
+  if (!t) return toast('That message is further back – tap "Load older messages" at the top.');
+  t.scrollIntoView({ block: "center", behavior: "smooth" });
+  t.classList.add("flash"); setTimeout(() => t.classList.remove("flash"), 1600);
+}
+// Swipe a message to the right to reply (like WhatsApp).
+function wireSwipe(ms) {
+  if (!ms) return;
+  let sw = null;
+  ms.addEventListener("touchstart", e => {
+    const b = e.target.closest(".b[data-mid]");
+    sw = b && e.touches.length === 1 ? { b, x: e.touches[0].clientX, y: e.touches[0].clientY, dx: 0, lock: null } : null;
+  }, { passive: true });
+  ms.addEventListener("touchmove", e => {
+    if (!sw) return;
+    const dx = e.touches[0].clientX - sw.x, dy = e.touches[0].clientY - sw.y;
+    if (sw.lock === null && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) sw.lock = Math.abs(dx) > Math.abs(dy) * 1.5 && dx > 0 ? "x" : "y";
+    if (sw.lock !== "x") return;
+    sw.dx = Math.max(0, Math.min(dx, 90)); sw.b.style.transform = `translateX(${sw.dx}px)`;
+  }, { passive: true });
+  const end = () => {
+    if (!sw) return;
+    const { b, dx } = sw; sw = null;
+    b.style.transition = "transform .15s"; b.style.transform = ""; setTimeout(() => (b.style.transition = ""), 170);
+    const c = S.state.chats.find(x => x.id === view.id);
+    if (dx > 60 && !c?.archived) { const msg = older.concat(lastList).find(x => x.id === b.dataset.mid); if (msg) { navigator.vibrate?.(15); setReply(msg); } }
+  };
+  ms.addEventListener("touchend", end); ms.addEventListener("touchcancel", end);
+}
+function drawForward() {
+  const m = fwdMsg;
+  if (!m) return go({ name: "home", tab: "chats" });
+  const chats = S.state.chats.filter(c => !c.archived).sort((a, b) => S.tsMs(b.lastAt) - S.tsMs(a.lastAt));
+  h(`<header><button id="bk">←</button><h1>Forward to…</h1></header><main>
+    <div class="fwdp">↪ ${esc(S.msgSnippet(m).slice(0, 200))}</div>
+    <div class="sect">Tick one or more chats</div>
+    ${chats.map(c => `<label class="check fc"><input type="checkbox" data-c="${c.id}"><span style="flex:1">${esc(S.chatTitle(c))}</span></label>`).join("")}
+    <div class="pad"><button class="btn" id="fw">Forward</button><div class="err" id="e"></div></div></main>`);
+  document.getElementById("bk").onclick = () => history.back();
+  document.getElementById("fw").onclick = () => {
+    const ids = [...document.querySelectorAll("[data-c]:checked")].map(x => x.dataset.c);
+    if (!ids.length) return (document.getElementById("e").textContent = "Tick at least one chat.");
+    try { ids.forEach(id => S.forwardMessage(S.state.chats.find(c => c.id === id), m)); }
+    catch (e) { return (document.getElementById("e").textContent = friendly(e)); }
+    fwdMsg = null;
+    toast(ids.length === 1 ? "Forwarded" : `Forwarded to ${ids.length} chats`);
+    go(ids.length === 1 ? { name: "chat", id: ids[0], tab: "chats" } : { name: "chat", id: view.from, tab: "chats" });
+  };
+}
+// Share out of the app (WhatsApp, email…) with the phone's share sheet. Photos and voice notes go as files.
+function prepShare(m) {
+  const src = m.type === "voice" ? m.audio : (m.type === "image" || m.type === "file") ? m.url : null;
+  if (!src) return Promise.resolve(null);
+  const p = fetch(src).then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); }).then(bl => {
+    const ext = m.type === "voice" ? (/mp4|aac|m4a/.test(bl.type) ? "m4a" : /ogg/.test(bl.type) ? "ogg" : "webm") : "";
+    const name = m.type === "voice" ? "voice-note." + ext : (m.name || (m.type === "image" ? "photo.jpg" : "file"));
+    return new File([bl], name, { type: bl.type || m.mime || "application/octet-stream" });
+  }).catch(() => null);
+  return p;
+}
+async function shareOut(m, prep) {
+  const text = m.type === "voice" ? (m.transcript || "") : (m.text || "");
+  const file = prep ? await prep : null;
+  if (file && navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share(text ? { files: [file], text } : { files: [file] }); return; }
+    catch (e) { if (e.name === "AbortError") return; }
+  }
+  if (m.type !== "text" && !file) {
+    if (!text) return toast(m.type === "voice" ? "This phone can't share voice notes – try the app on your phone." : "Couldn't attach it here – tap the photo/file to open it, then use the phone's share button.");
+    toast("Only the text could be shared, not the " + (m.type === "voice" ? "voice note" : m.type === "image" ? "photo" : "file") + ".");
+  }
+  if (!text) return;
+  if (navigator.share) { try { await navigator.share({ text }); return; } catch (e) { if (e.name === "AbortError") return; } }
+  window.open("https://wa.me/?text=" + encodeURIComponent(text), "_blank", "noopener");
 }
 
 // Ticks on my messages: 🕓 waiting for signal · ✓ sent · grey ✓✓ read by some (groups) · blue ✓✓ read by everyone.
@@ -388,7 +500,7 @@ async function startVoice() {
     if (secs < 1) return toast("Hold on a bit longer – that was too short.");
     const blob = new Blob(chunks, { type: mr.mimeType || type || "audio/webm" });
     const url = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob); });
-    try { S.sendVoice(S.state.chats.find(x => x.id === view.id), url, secs); } catch (e) { toast(friendly(e)); }
+    try { S.sendVoice(S.state.chats.find(x => x.id === view.id), url, secs, replyFor()); setReply(null); } catch (e) { toast(friendly(e)); }
   };
   mr.start(1000);
   document.getElementById("cmp").setAttribute("hidden", ""); document.getElementById("rec").removeAttribute("hidden");
