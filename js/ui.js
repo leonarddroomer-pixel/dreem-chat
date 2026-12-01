@@ -12,7 +12,7 @@ let tasks = [], unsubTasks = null, taskScope = "mine", lists = [], unsubLists = 
 const ICON_MIC = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>`;
 const ICON_SEND = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.4 20.4 21 12 3.4 3.6 3.4 10.2 15 12 3.4 13.8z"/></svg>`;
 const ICON_CLIP = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 6.5v10a4.5 4.5 0 0 1-9 0V5a3 3 0 0 1 6 0v10.5a1.5 1.5 0 0 1-3 0V6.5H9v9a3 3 0 0 0 6 0V5a4.5 4.5 0 0 0-9 0v11.5a6 6 0 0 0 12 0v-10h-1.5z"/></svg>`;
-let unsubMsgs = null, suggestions = [], unsubSug = null, buys = [], unsubBuy = null;
+let unsubMsgs = null, suggestions = [], unsubSug = null, buys = [], unsubBuy = null, notes = [], unsubNotes = null;
 const BUYFOR = ["Packshed", "Farm", "Workshop", "Office", "Cleaning", "Other"];
 
 function toast(msg) {
@@ -48,10 +48,12 @@ async function boot() {
     if (unsubLists) { unsubLists(); unsubLists = null; lists = []; }
     if (unsubSug) { unsubSug(); unsubSug = null; suggestions = []; }
     if (unsubBuy) { unsubBuy(); unsubBuy = null; buys = []; }
+    if (unsubNotes) { unsubNotes(); unsubNotes = null; notes = []; }
     if (me && !me.error) {
       unsubTasks = S.watchTasks(list => { tasks = list; if (view.name === "home") render(); else if (view.name === "chat") drawMessages(lastList); });
       unsubLists = S.watchLists(l => { lists = l; if (view.name === "home") render(); });
       unsubBuy = S.watchBuy(l => { buys = l; if (view.name === "home") render(); });
+      unsubNotes = S.watchNotes(l => { notes = l; if (view.name === "home" && view.tab === "notes") render(); });
       unsubSug = S.watchSuggestions(l => { suggestions = l; if (view.name === "chat") drawMessages(lastList); });
       view = { name: "home", tab: "chats" }; askNotify(); S.startLocationSharing();
       if (new URLSearchParams(location.search).has("locate")) { history.replaceState({}, "", "./"); answerLocate(); }
@@ -77,7 +79,7 @@ async function boot() {
 
 function render() {
   ({ setup: drawSetup, login: drawLogin, home: drawHome, chat: drawChat, newGroup: drawNewGroup,
-     info: drawInfo, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe }[view.name] || (() => {}))();
+     info: drawInfo, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe }[view.name] || (() => {}))();
 }
 function go(v) { if (rec && v.name !== "chat") { rec.cancel = true; rec.mr.stop(); } if (unsubMsgs && v.name !== "chat") { unsubMsgs(); unsubMsgs = null; } view = v; render(); }
 window.addEventListener("popstate", () => { if (view.name !== "home" && S.state.me) go({ name: "home", tab: view.tab || "chats" }); });
@@ -134,7 +136,7 @@ function tabsBar(tab) {
   const me = S.state.me, myOpen = tasks.filter(t => t.assignee === me.uid && t.status === "open").length;
   const unread = S.state.chats.filter(S.isUnread).length;
   const toBuy = buys.filter(x => x.status === "open").length;
-  const tabs = [["chats", "Chats"], ["todo", "To-do" + (myOpen ? ` (${myOpen})` : "")], ["buy", "Buy" + (toBuy ? ` (${toBuy})` : "")], ["people", "People"]].concat(S.isOwner() ? [["admin", "Admin"]] : []);
+  const tabs = [["chats", "Chats"], ["todo", "To-do" + (myOpen ? ` (${myOpen})` : "")], ["buy", "Buy" + (toBuy ? ` (${toBuy})` : "")], ["notes", "Notes"], ["people", "People"]]; // Admin is under ☰
   return `<div class="tabs">${tabs.map(([k, l]) => `<button data-t="${k}" class="${k === tab ? "on" : ""}">${l}${k === "chats" && unread ? ` (${unread})` : ""}</button>`).join("")}</div>`;
 }
 function wireTabs() { document.querySelectorAll("[data-t]").forEach(b => b.onclick = () => go({ name: "home", tab: b.dataset.t })); }
@@ -169,6 +171,8 @@ function drawHome() {
     drawTodo(m);
   } else if (tab === "buy") {
     drawBuy(m);
+  } else if (tab === "notes") {
+    drawNotes(m);
   } else if (tab === "people") {
     const people = Object.values(S.state.staff).filter(p => p.active && p.uid !== me.uid).sort((a, b) => a.name.localeCompare(b.name));
     m.innerHTML = (S.isManager() ? `<div class="pad"><button class="btn" id="wm">📍 Where's everyone</button></div>` : "") + people.map(p => `<div class="row" data-u="${p.uid}"><div class="av">${esc(initials(p.name))}</div><div class="t"><div class="n">${esc(p.name)}</div><div class="s">${esc((p.companyIds || []).join(", "))}</div></div></div>`).join("") || `<div class="pad small">No other people yet.</div>`;
@@ -507,6 +511,61 @@ function drawNewBuy() {
   };
 }
 
+// ---------- personal notes ----------
+// Private notes and reminders. Upcoming reminders first (soonest at the top), then the rest, newest first.
+const fmtWhen = ms => new Date(ms).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+function drawNotes(m) {
+  const now = Date.now(), rm = n => S.tsMs(n.remindAt);
+  const up = notes.filter(n => rm(n) && n.pending).sort((a, b) => rm(a) - rm(b));
+  const rest = notes.filter(n => !(rm(n) && n.pending)).sort((a, b) => S.tsMs(b.updatedAt) - S.tsMs(a.updatedAt));
+  const card = n => {
+    const t = rm(n), first = n.text.split("\n")[0], more = n.text.slice(first.length).trim();
+    return `<div class="row note" data-n="${n.id}"><div class="t"><div class="n">${esc(first.slice(0, 120))}</div>
+      ${more ? `<div class="s">${esc(more.slice(0, 140))}</div>` : ""}
+      ${t ? `<div class="small ${n.pending ? (t < now ? "late" : "rem") : ""}">⏰ ${n.pending ? "" : "reminded · "}${esc(fmtWhen(t))}</div>` : ""}</div></div>`;
+  };
+  m.innerHTML = `<div class="pad" style="padding-bottom:4px"><button class="btn sec" id="nn">＋ New note</button>
+      <div class="small" style="margin-top:6px">🔒 Only you can see your notes. Add a reminder time and your phone gets a notification then.</div></div>` +
+    (up.length ? `<div class="sect">Reminders (${up.length})</div>` + up.map(card).join("") : "") +
+    (rest.length ? `<div class="sect">Notes</div>` + rest.map(card).join("") : "") +
+    (notes.length ? "" : `<div class="pad small">No notes yet.</div>`);
+  document.getElementById("nn").onclick = () => push({ name: "note", tab: "notes" });
+  m.querySelectorAll("[data-n]").forEach(r => r.onclick = () => push({ name: "note", id: r.dataset.n, tab: "notes" }));
+}
+function drawNote() {
+  const n = view.id ? notes.find(x => x.id === view.id) : null;
+  const t = n && S.tsMs(n.remindAt);
+  const local = ms => { const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
+  h(`<header><button id="bk">←</button><h1>${n ? "Note" : "New note"}</h1>${n ? '<button id="del" title="Delete">🗑</button>' : ""}</header><main class="pad">
+    <textarea id="nx" rows="8" style="width:100%;font:inherit;padding:10px;border:1px solid #ccc;border-radius:8px" placeholder="Write a note…">${esc(n?.text || "")}</textarea>
+    <label>⏰ Remind me (optional)</label>
+    <div style="display:flex;gap:8px"><input id="nr" type="datetime-local" value="${t ? local(t) : ""}" style="flex:1;padding:10px;font:inherit;border:1px solid #ccc;border-radius:8px"><button class="btn sec" id="nc" style="width:auto;margin:0">Clear</button></div>
+    <div class="chips" style="padding:6px 0"><button data-q="60">In 1 hour</button><button data-q="tm8">Tomorrow 08:00</button><button data-q="mon8">Monday 08:00</button></div>
+    ${n && t && !n.pending ? `<div class="small">Reminded ${esc(fmtWhen(t))}. Pick a new time to be reminded again.</div>` : ""}
+    <button class="btn" id="go">Save</button><div class="err" id="e"></div></main>`);
+  document.getElementById("bk").onclick = () => history.back();
+  const nr = document.getElementById("nr");
+  document.getElementById("nc").onclick = () => { nr.value = ""; };
+  document.querySelectorAll("[data-q]").forEach(b => b.onclick = () => {
+    const d = new Date(), q = b.dataset.q;
+    if (q === "60") d.setTime(d.getTime() + 3600000);
+    else { if (q === "tm8") d.setDate(d.getDate() + 1); else d.setDate(d.getDate() + ((8 - d.getDay()) % 7 || 7)); d.setHours(8, 0, 0, 0); }
+    nr.value = local(d.getTime());
+  });
+  const del = document.getElementById("del");
+  if (del) del.onclick = async () => { if (!confirm("Delete this note?")) return; try { await S.deleteNote(n.id); toast("Note deleted"); history.back(); } catch (e) { toast(friendly(e)); } };
+  document.getElementById("go").onclick = async ev => {
+    if (nr.value && new Date(nr.value).getTime() < Date.now() - 60000 && !(t && local(t) === nr.value)) { document.getElementById("e").textContent = "That reminder time has already passed."; return; }
+    ev.target.disabled = true;
+    try {
+      const same = n && t && local(t) === nr.value && !n.pending;
+      await S.saveNote(n?.id, { text: document.getElementById("nx").value, remindAt: same ? null : nr.value || null, keep: same ? t : null });
+      toast("Saved"); history.back();
+    } catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
+  };
+  if (!n) setTimeout(() => document.getElementById("nx")?.focus(), 50);
+}
+
 // ---------- new group ----------
 async function drawNewGroup() {
   const me = S.state.me;
@@ -620,12 +679,14 @@ function drawMe() {
     <div class="small">Staff ID: ${esc(me.staffId)} · ${esc(me.role)}</div>
     <label>New 6-digit PIN</label><input id="p" type="password" inputmode="numeric" maxlength="6">
     <button class="btn sec" id="cp">Change my PIN</button>
+    ${S.isOwner() ? `<button class="btn sec" id="adm">⚙️ Admin – staff</button>` : ""}
     <button class="btn sec" id="nt">Turn on notifications</button>
     <button class="btn sec" id="sl">📍 Share my location now</button>
     <div class="small" style="margin:6px 0 10px">This is a work phone: while the app is open between 05:00 and 20:00 it shares its location with management, and managers can ask for it (see the Location Policy).</div>
     <button class="btn sec" id="up2">⟳ Update the app</button><div class="small" id="ver" style="text-align:center;margin-top:6px"></div>
     <button class="btn red" id="so">Sign out</button><div class="err" id="e"></div></main>`);
   document.getElementById("bk").onclick = () => history.back();
+  const adm = document.getElementById("adm"); if (adm) adm.onclick = () => go({ name: "home", tab: "admin" });
   document.getElementById("cp").onclick = async () => { try { await S.changeMyPin(val("p")); toast("PIN changed"); } catch (e) { document.getElementById("e").textContent = friendly(e.code?.includes("requires-recent-login") ? { message: "Sign out and in again, then change your PIN." } : e); } };
   document.getElementById("nt").onclick = () => askNotify(true);
   document.getElementById("sl").onclick = answerLocate;
