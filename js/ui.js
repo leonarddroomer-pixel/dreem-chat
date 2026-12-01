@@ -251,7 +251,7 @@ function drawMessages(list) {
     if (d !== day) { day = d; out += `<div class="day">${when(ms_) && /:/.test(when(ms_)) ? "Today" : when(ms_)}</div>`; }
     const mine = m.from === me;
     const cap = m.text ? `<div class="cap">${esc(m.text)}</div>` : "";
-    const body = m.type === "voice" ? `<div class="vn" data-vn="${m.id}"><button class="vp" aria-label="Play">▶</button><div class="vbar"><div></div></div><span class="vt">${S.fmtSecs(m.seconds || 0)}</span></div>`
+    const body = m.type === "voice" ? `<div class="vn" data-vn="${m.id}"><button class="vp" aria-label="Play">▶</button><div class="vbar"><div></div></div><span class="vt">${S.fmtSecs(m.seconds || 0)}</span></div>${m.transcript ? `<div class="vtx">📝 ${esc(m.transcript)}</div>` : ""}`
       : m.type === "image" ? `<a href="${esc(m.url)}" target="_blank" rel="noopener"><img class="ph" src="${esc(m.url)}" loading="lazy" alt="Photo" ${m.w ? `width="${m.w}" height="${m.h}"` : ""}></a>${cap}`
       : m.type === "file" ? `<a class="file" href="${esc(m.url)}" target="_blank" rel="noopener">📄 ${esc(m.name)}<span class="small"> · ${Math.max(1, Math.round((m.size || 0) / 1024))} KB</span></a>${cap}`
       : esc(m.text);
