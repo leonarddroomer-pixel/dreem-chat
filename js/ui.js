@@ -7,6 +7,9 @@ const initials = n => String(n || "?").split(/\s+/).map(w => w[0]).join("").slic
 const h = html => { $app.innerHTML = html; };
 let view = { name: "boot" };
 let tasks = [], unsubTasks = null, taskScope = "mine", lists = [], unsubLists = null, listSel = "all";
+// Drawn icons (emoji look different on every phone).
+const ICON_MIC = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>`;
+const ICON_SEND = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.4 20.4 21 12 3.4 3.6 3.4 10.2 15 12 3.4 13.8z"/></svg>`;
 let unsubMsgs = null, suggestions = [], unsubSug = null;
 
 function toast(msg) {
@@ -169,15 +172,15 @@ function drawChat() {
   if (!c) { h(`<header><button id="bk">←</button><h1>Loading…</h1></header><main></main>`); document.getElementById("bk").onclick = () => history.back(); return; }
   h(`<header><button id="bk">←</button><h1 id="ct"></h1>${c.type === "group" ? '<button id="inf" title="Group info">ⓘ</button>' : ""}</header>
     ${offlineBar()}<div class="msgs" id="ms"></div>
-    <div class="compose" id="cmp"><textarea id="tx" rows="1" placeholder="Message"></textarea><button id="sd" title="Voice note">🎤</button></div>
-    <div class="compose rec" id="rec" hidden><button id="rx" class="x" title="Cancel">✕</button><div class="rt"><span class="rdot"></span><span id="rtm">0:00</span><span class="small">Recording – tap ➤ to send</span></div><button id="rs" title="Send voice note">➤</button></div>`);
+    <div class="compose" id="cmp"><textarea id="tx" rows="1" placeholder="Message"></textarea><button id="sd" title="Voice note">${ICON_MIC}</button></div>
+    <div class="compose rec" id="rec" hidden><button id="rx" class="x" title="Cancel">✕</button><div class="rt"><span class="rdot"></span><span id="rtm">0:00</span><span class="small">Recording – tap ➤ to send</span></div><button id="rs" title="Send voice note">${ICON_SEND}</button></div>`);
   drawChatHeader();
   document.getElementById("bk").onclick = () => history.back();
   const inf = document.getElementById("inf"); if (inf) inf.onclick = () => push({ name: "info", id: c.id, tab: view.tab });
   const tx = document.getElementById("tx");
-  const send = () => { const cur = S.state.chats.find(x => x.id === view.id); S.sendText(cur, tx.value); tx.value = ""; tx.style.height = ""; tx.focus(); };
+  const send = () => { const cur = S.state.chats.find(x => x.id === view.id); S.sendText(cur, tx.value); tx.value = ""; tx.style.height = ""; sd.blur(); tx.focus(); };
   const sd = document.getElementById("sd");
-  const setBtn = () => { const has = !!tx.value.trim(); sd.textContent = has ? "➤" : "🎤"; sd.title = has ? "Send" : "Voice note"; };
+  const setBtn = () => { const has = !!tx.value.trim(); sd.innerHTML = has ? ICON_SEND : ICON_MIC; sd.title = has ? "Send" : "Voice note"; };
   sd.onclick = () => tx.value.trim() ? (send(), setBtn()) : startVoice();
   tx.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && window.matchMedia("(pointer:fine)").matches) { e.preventDefault(); send(); setBtn(); } });
   tx.addEventListener("input", () => { tx.style.height = ""; tx.style.height = Math.min(tx.scrollHeight, 120) + "px"; setBtn(); });
