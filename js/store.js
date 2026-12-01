@@ -189,7 +189,17 @@ export async function olderMessages(chatId, cursor) {
   const snap = await getDocs(q);
   return { list: snap.docs.map(d => ({ id: d.id, ...d.data(TS) })).reverse(), cursor: snap.size === PAGE ? snap.docs[snap.docs.length - 1] : null };
 }
-export function sendText(chat, text) {
+// Short summary of a message, for reply quotes, forwarding and sharing.
+export function msgSnippet(m) {
+  if (!m) return "";
+  if (m.type === "voice") return "🎤 Voice note" + (m.transcript ? ": " + m.transcript : "");
+  if (m.type === "image") return "📷 Photo" + (m.text ? ": " + m.text : "");
+  if (m.type === "file") return "📎 " + (m.name || "File") + (m.text ? ": " + m.text : "");
+  return m.text || "";
+}
+// Reply quote stored on the new message (like WhatsApp): who said it and a short copy of what they said.
+export const replyRef = m => m ? { id: m.id, from: m.from || "", type: m.type || "text", text: msgSnippet(m).slice(0, 200) } : null;
+export function sendText(chat, text, reply = null) {
   text = text.trim();
   if (!text) return;
   const uid = state.user.uid;
@@ -197,7 +207,7 @@ export function sendText(chat, text) {
   const ref = doc(collection(db, "chats", chat.id, "messages"));
   b.set(ref, {
     from: uid, text: text.slice(0, 4000), type: "text", at: serverTimestamp(),
-    companyId: chat.companyId || null, siteId: chat.siteId || null
+    companyId: chat.companyId || null, siteId: chat.siteId || null, ...(reply ? { reply: replyRef(reply) } : {})
   });
   b.update(doc(db, "chats", chat.id), { lastText: text.slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
   // Not awaited: Firestore shows it at once and sends when there is signal; then the server pushes it.
@@ -205,16 +215,30 @@ export function sendText(chat, text) {
 }
 // Voice note stored inside the message (small Opus/AAC recording as a data URL, max ~3 minutes).
 export const MAX_VOICE_CHARS = 900000;
-export function sendVoice(chat, dataUrl, seconds) {
+export function sendVoice(chat, dataUrl, seconds, reply = null) {
   if (!dataUrl || dataUrl.length > MAX_VOICE_CHARS) throw new Error("Voice note is too long. Keep it under 3 minutes.");
   const uid = state.user.uid;
   const b = writeBatch(db);
   const ref = doc(collection(db, "chats", chat.id, "messages"));
   b.set(ref, {
     from: uid, type: "voice", audio: dataUrl, seconds: Math.round(seconds), text: "", at: serverTimestamp(),
-    companyId: chat.companyId || null, siteId: chat.siteId || null
+    companyId: chat.companyId || null, siteId: chat.siteId || null, ...(reply ? { reply: replyRef(reply) } : {})
   });
   b.update(doc(db, "chats", chat.id), { lastText: "🎤 Voice note (" + fmtSecs(seconds) + ")", lastAt: serverTimestamp(), lastFrom: uid });
+  b.commit().then(() => notifyServer(chat.id, ref.id)).catch(e => emit({ type: "error", error: e }));
+}
+// Forward a copy of a message into another chat (photos/files keep the same stored copy).
+export function forwardMessage(chat, m) {
+  const uid = state.user.uid;
+  const b = writeBatch(db);
+  const ref = doc(collection(db, "chats", chat.id, "messages"));
+  const base = { from: uid, fwd: true, at: serverTimestamp(), companyId: chat.companyId || null, siteId: chat.siteId || null };
+  let d;
+  if (m.type === "voice") d = { type: "voice", audio: m.audio, seconds: m.seconds || 0, text: "", ...(m.transcript ? { transcript: m.transcript } : {}) };
+  else if (m.type === "image" || m.type === "file") d = { type: m.type, url: m.url, name: m.name || "file", size: m.size || 0, w: m.w || 0, h: m.h || 0, mime: m.mime || "", text: m.text || "" };
+  else d = { type: "text", text: (m.text || "").slice(0, 4000) };
+  b.set(ref, { ...base, ...d });
+  b.update(doc(db, "chats", chat.id), { lastText: ("↪ " + msgSnippet(m)).slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
   b.commit().then(() => notifyServer(chat.id, ref.id)).catch(e => emit({ type: "error", error: e }));
 }
 export const fmtSecs = s => Math.floor(s / 60) + ":" + String(Math.round(s % 60)).padStart(2, "0");
@@ -489,7 +513,7 @@ export async function shrinkPhoto(file) {
   return { blob: blob && blob.size < file.size ? blob : file, w: c.width, h: c.height };
 }
 // kind: "image" or "file". onProgress(0..1). Caption goes in text.
-export async function sendAttachment(chat, file, kind, caption = "", onProgress) {
+export async function sendAttachment(chat, file, kind, caption = "", onProgress, reply = null) {
   const uid = state.user.uid;
   let blob = file, w = 0, h = 0;
   if (kind === "image") ({ blob, w, h } = await shrinkPhoto(file));
@@ -505,7 +529,7 @@ export async function sendAttachment(chat, file, kind, caption = "", onProgress)
   const label = kind === "image" ? "📷 Photo" : "📎 " + name;
   const b = writeBatch(db);
   b.set(ref, { from: uid, type: kind, url, name, size: blob.size, w, h, mime: kind === "image" ? "image/jpeg" : (file.type || ""), text: caption,
-    at: serverTimestamp(), companyId: chat.companyId || null, siteId: chat.siteId || null });
+    at: serverTimestamp(), companyId: chat.companyId || null, siteId: chat.siteId || null, ...(reply ? { reply: replyRef(reply) } : {}) });
   b.update(doc(db, "chats", chat.id), { lastText: (caption ? label + ": " + caption : label).slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
   await b.commit();
   notifyServer(chat.id, ref.id);
