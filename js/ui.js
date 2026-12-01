@@ -12,7 +12,8 @@ let tasks = [], unsubTasks = null, taskScope = "mine", lists = [], unsubLists = 
 const ICON_MIC = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>`;
 const ICON_SEND = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.4 20.4 21 12 3.4 3.6 3.4 10.2 15 12 3.4 13.8z"/></svg>`;
 const ICON_CLIP = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 6.5v10a4.5 4.5 0 0 1-9 0V5a3 3 0 0 1 6 0v10.5a1.5 1.5 0 0 1-3 0V6.5H9v9a3 3 0 0 0 6 0V5a4.5 4.5 0 0 0-9 0v11.5a6 6 0 0 0 12 0v-10h-1.5z"/></svg>`;
-let unsubMsgs = null, suggestions = [], unsubSug = null;
+let unsubMsgs = null, suggestions = [], unsubSug = null, buys = [], unsubBuy = null;
+const BUYFOR = ["Packshed", "Farm", "Workshop", "Office", "Cleaning", "Other"];
 
 function toast(msg) {
   const t = document.getElementById("toast");
@@ -46,9 +47,11 @@ async function boot() {
     if (unsubTasks) { unsubTasks(); unsubTasks = null; tasks = []; }
     if (unsubLists) { unsubLists(); unsubLists = null; lists = []; }
     if (unsubSug) { unsubSug(); unsubSug = null; suggestions = []; }
+    if (unsubBuy) { unsubBuy(); unsubBuy = null; buys = []; }
     if (me && !me.error) {
       unsubTasks = S.watchTasks(list => { tasks = list; if (view.name === "home") render(); else if (view.name === "chat") drawMessages(lastList); });
       unsubLists = S.watchLists(l => { lists = l; if (view.name === "home") render(); });
+      unsubBuy = S.watchBuy(l => { buys = l; if (view.name === "home") render(); });
       unsubSug = S.watchSuggestions(l => { suggestions = l; if (view.name === "chat") drawMessages(lastList); });
       view = { name: "home", tab: "chats" }; askNotify(); S.startLocationSharing();
       if (new URLSearchParams(location.search).has("locate")) { history.replaceState({}, "", "./"); answerLocate(); }
@@ -74,7 +77,7 @@ async function boot() {
 
 function render() {
   ({ setup: drawSetup, login: drawLogin, home: drawHome, chat: drawChat, newGroup: drawNewGroup,
-     info: drawInfo, map: drawMap, newTask: drawNewTask, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe }[view.name] || (() => {}))();
+     info: drawInfo, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe }[view.name] || (() => {}))();
 }
 function go(v) { if (rec && v.name !== "chat") { rec.cancel = true; rec.mr.stop(); } if (unsubMsgs && v.name !== "chat") { unsubMsgs(); unsubMsgs = null; } view = v; render(); }
 window.addEventListener("popstate", () => { if (view.name !== "home" && S.state.me) go({ name: "home", tab: view.tab || "chats" }); });
@@ -130,7 +133,8 @@ function drawPin(staffId, name) {
 function tabsBar(tab) {
   const me = S.state.me, myOpen = tasks.filter(t => t.assignee === me.uid && t.status === "open").length;
   const unread = S.state.chats.filter(S.isUnread).length;
-  const tabs = [["chats", "Chats"], ["todo", "To-do" + (myOpen ? ` (${myOpen})` : "")], ["people", "People"]].concat(S.isOwner() ? [["admin", "Admin"]] : []);
+  const toBuy = buys.filter(x => x.status === "open").length;
+  const tabs = [["chats", "Chats"], ["todo", "To-do" + (myOpen ? ` (${myOpen})` : "")], ["buy", "Buy" + (toBuy ? ` (${toBuy})` : "")], ["people", "People"]].concat(S.isOwner() ? [["admin", "Admin"]] : []);
   return `<div class="tabs">${tabs.map(([k, l]) => `<button data-t="${k}" class="${k === tab ? "on" : ""}">${l}${k === "chats" && unread ? ` (${unread})` : ""}</button>`).join("")}</div>`;
 }
 function wireTabs() { document.querySelectorAll("[data-t]").forEach(b => b.onclick = () => go({ name: "home", tab: b.dataset.t })); }
@@ -163,6 +167,8 @@ function drawHome() {
     const sa = document.getElementById("sa"); if (sa) sa.onclick = () => { showArchived = !showArchived; render(); };
   } else if (tab === "todo") {
     drawTodo(m);
+  } else if (tab === "buy") {
+    drawBuy(m);
   } else if (tab === "people") {
     const people = Object.values(S.state.staff).filter(p => p.active && p.uid !== me.uid).sort((a, b) => a.name.localeCompare(b.name));
     m.innerHTML = (S.isManager() ? `<div class="pad"><button class="btn" id="wm">📍 Where's everyone</button></div>` : "") + people.map(p => `<div class="row" data-u="${p.uid}"><div class="av">${esc(initials(p.name))}</div><div class="t"><div class="n">${esc(p.name)}</div><div class="s">${esc((p.companyIds || []).join(", "))}</div></div></div>`).join("") || `<div class="pad small">No other people yet.</div>`;
@@ -286,8 +292,10 @@ function drawMessages(list) {
     const msg = older.concat(lastList).find(x => x.id === el.dataset.mid); if (!msg || msg.taskId) return;
     ms.querySelectorAll(".mact").forEach(x => x.remove());
     const bar = document.createElement("div"); bar.className = "mact";
-    bar.innerHTML = `<button>📌 Add to to-do list</button>`;
-    bar.querySelector("button").onclick = ev => { ev.stopPropagation(); push({ name: "newTask", chatId: view.id, msgId: msg.id, text: msg.type === "voice" ? "Voice note – " : msg.text, tab: "chats" }); };
+    bar.innerHTML = `<button data-x="t">📌 Add to to-do list</button><button data-x="b">🛒 Add to buy list</button>`;
+    const said = msg.type === "voice" ? (msg.transcript || "Voice note – ") : msg.text;
+    bar.querySelector('[data-x="t"]').onclick = ev => { ev.stopPropagation(); push({ name: "newTask", chatId: view.id, msgId: msg.id, text: msg.type === "voice" && !msg.transcript ? "Voice note – " : said, tab: "chats" }); };
+    bar.querySelector('[data-x="b"]').onclick = ev => { ev.stopPropagation(); push({ name: "newBuy", chatId: view.id, msgId: msg.id, text: msg.type === "voice" && !msg.transcript ? "" : said, tab: "chats" }); };
     el.after(bar);
   });
   const more = document.getElementById("more");
@@ -450,6 +458,52 @@ function drawNewTask() {
     ev.target.disabled = true;
     try { await S.createTask({ chat, msgId: view.msgId, text: document.getElementById("tt").value, assignee: document.getElementById("ta").value, due: document.getElementById("td").value, listId: document.getElementById("tl").value }); if (view.sgId) S.dismissSuggestion({ id: view.sgId }).catch(() => {}); toast("Added to the to-do list"); history.back(); }
     catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
+  };
+}
+
+// ---------- buy list ----------
+function drawBuy(m) {
+  const nm = u => S.state.staff[u]?.name || "";
+  const day = ts => { const t = S.tsMs(ts); return t ? new Date(t).toLocaleDateString([], { day: "numeric", month: "short" }) : ""; };
+  const open = buys.filter(x => x.status === "open").sort((a, b) => (b.urgent ? 1 : 0) - (a.urgent ? 1 : 0) || S.tsMs(a.createdAt) - S.tsMs(b.createdAt));
+  const done = buys.filter(x => x.status !== "open").sort((a, b) => S.tsMs(b.doneAt) - S.tsMs(a.doneAt)).slice(0, 40);
+  const line = x => `<div style="flex:1;min-width:0"><div><b>${esc(x.what)}</b>${x.qty ? " · " + esc(x.qty) : ""}${x.urgent ? '<span class="tag urg">urgent</span>' : ""}</div>
+    <div class="small">${[x.forr, x.byName || nm(x.by), day(x.createdAt), x.buyer ? "to buy: " + nm(x.buyer) : "", x.notes].filter(Boolean).map(esc).join(" · ")}</div></div>`;
+  m.innerHTML = `<div class="pad" style="padding-bottom:4px"><button class="btn sec" id="nb">＋ Add something to buy</button></div>
+    <div class="sect">Still to buy (${open.length})</div>` +
+    (open.map(x => `<div class="check buy${x.urgent ? " urg" : ""}">${line(x)}<div class="bb"><button class="mini" data-bb="${x.id}">Bought ✓</button><button class="mini no" data-bn="${x.id}">Not needed</button></div></div>`).join("")
+      || `<div class="pad small">Nothing on the list. Tap ＋, or tap a message in a chat and choose "Add to buy list".</div>`) +
+    (done.length ? `<div class="sect">Done (last 14 days)</div>` + done.map(x => `<div class="check buy done">${line(x)}<div class="small" style="text-align:right;flex:none">${x.status === "bought" ? "Bought" : "Not needed"}<br>${esc(x.doneName || nm(x.doneBy))} · ${day(x.doneAt)}</div></div>`).join("") : "");
+  document.getElementById("nb").onclick = () => push({ name: "newBuy", tab: "buy", text: "" });
+  const act = (sel, op) => m.querySelectorAll(sel).forEach(b => b.onclick = async () => {
+    const x = buys.find(y => y.id === (b.dataset.bb || b.dataset.bn)); if (!x) return;
+    if (op === "no" && !confirm(`Take "${x.what}" off the list – not needed any more?`)) return;
+    b.disabled = true;
+    try { await S.setBuyDone(x, op); toast(op === "bought" ? "Bought ✓ " + x.what : "Taken off the list"); } catch (e) { toast(friendly(e)); b.disabled = false; }
+  });
+  act("[data-bb]", "bought"); act("[data-bn]", "no");
+}
+function drawNewBuy() {
+  const me = S.state.me, chat = view.chatId && S.state.chats.find(c => c.id === view.chatId);
+  const people = Object.values(S.state.staff).filter(p => p && p.active).sort((a, b) => a.name.localeCompare(b.name));
+  let forr = "", urgent = false;
+  h(`<header><button id="bk">←</button><h1>Add to buy list</h1></header><main class="pad">
+    <label>What must be bought</label><input id="bw" type="text" value="${esc(view.text || "")}" placeholder="e.g. hairnets, blue plasters, 20 L Cratewash">
+    <label>How many</label><input id="bq" type="text" placeholder="e.g. 2 boxes">
+    <label>For</label><div class="chips" style="padding:0">${BUYFOR.map(f => `<button data-f="${f}">${f}</button>`).join("")}</div>
+    <div class="check" style="padding:10px 0;border:0"><input type="checkbox" id="bu"><label for="bu" style="margin:0">Urgent – needed today / tomorrow</label></div>
+    <label>Who buys it</label><select id="bb"><option value="">Anyone</option>${people.map(p => `<option value="${p.uid}">${esc(p.uid === me.uid ? "Me (" + p.name + ")" : p.name)}</option>`).join("")}</select>
+    <label>Notes (shop, size, brand, what is left …)</label><textarea id="bn" rows="2" style="width:100%;font:inherit;padding:10px;border:1px solid #ccc;border-radius:8px"></textarea>
+    <button class="btn" id="go">Add to the buy list</button><div class="err" id="e"></div>
+    <div class="small" style="margin-top:10px">${chat ? 'A note is posted in this chat, and a "bought" message when it is ticked off. ' : ""}The person who buys it gets a notification${chat ? "" : " (if nobody is chosen, managers are told about urgent items)"}.</div></main>`);
+  document.getElementById("bk").onclick = () => history.back();
+  document.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { forr = forr === b.dataset.f ? "" : b.dataset.f; document.querySelectorAll("[data-f]").forEach(x => x.classList.toggle("on", x.dataset.f === forr)); });
+  document.getElementById("go").onclick = async ev => {
+    ev.target.disabled = true;
+    try {
+      await S.createBuy({ chat, msgId: view.msgId, what: val("bw"), qty: val("bq"), forr, urgent: document.getElementById("bu").checked, notes: document.getElementById("bn").value, buyer: document.getElementById("bb").value });
+      toast("Added to the buy list"); history.back();
+    } catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
   };
 }
 
