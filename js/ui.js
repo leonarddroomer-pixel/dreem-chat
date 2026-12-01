@@ -236,7 +236,7 @@ function drawMessages(list) {
   lastList = list;
   const ms = document.getElementById("ms"); if (!ms) return;
   // Don't redraw while someone is listening to a voice note (it would stop playback).
-  if ([...ms.querySelectorAll("audio")].some(a => !a.paused)) return;
+  if (vplay.audio && !vplay.audio.paused) return;
   const atBottom = ms.scrollHeight - ms.scrollTop - ms.clientHeight < 80;
   const c = S.state.chats.find(x => x.id === view.id), me = S.state.me.uid;
   let day = "", out = cursor ? `<button class="more" id="more">Load older messages</button>` : "";
@@ -245,7 +245,7 @@ function drawMessages(list) {
     if (d !== day) { day = d; out += `<div class="day">${when(ms_) && /:/.test(when(ms_)) ? "Today" : when(ms_)}</div>`; }
     const mine = m.from === me;
     const cap = m.text ? `<div class="cap">${esc(m.text)}</div>` : "";
-    const body = m.type === "voice" ? `<audio controls preload="none" src="${m.audio}"></audio><div class="small">🎤 ${S.fmtSecs(m.seconds || 0)}</div>`
+    const body = m.type === "voice" ? `<div class="vn" data-vn="${m.id}"><button class="vp" aria-label="Play">▶</button><div class="vbar"><div></div></div><span class="vt">${S.fmtSecs(m.seconds || 0)}</span></div>`
       : m.type === "image" ? `<a href="${esc(m.url)}" target="_blank" rel="noopener"><img class="ph" src="${esc(m.url)}" loading="lazy" alt="Photo" ${m.w ? `width="${m.w}" height="${m.h}"` : ""}></a>${cap}`
       : m.type === "file" ? `<a class="file" href="${esc(m.url)}" target="_blank" rel="noopener">📄 ${esc(m.name)}<span class="small"> · ${Math.max(1, Math.round((m.size || 0) / 1024))} KB</span></a>${cap}`
       : esc(m.text);
@@ -265,8 +265,9 @@ function drawMessages(list) {
       else push({ name: "newTask", chatId: view.id, msgId: sg.msgId, text: sg.text, assignee: sg.assignee, due: sg.due, sgId: sg.id, tab: "chats" });
     } catch (e) { toast(friendly(e)); }
   });
+  ms.querySelectorAll("[data-vn]").forEach(el => el.querySelector(".vp").onclick = ev => { ev.stopPropagation(); playVoice(el, older.concat(lastList).find(x => x.id === el.dataset.vn)); });
   ms.querySelectorAll("[data-mid]").forEach(el => el.onclick = e => {
-    if (e.target.closest("audio") || e.target.closest("a")) return;
+    if (e.target.closest(".vn") || e.target.closest("a")) return;
     const msg = older.concat(lastList).find(x => x.id === el.dataset.mid); if (!msg || msg.taskId) return;
     ms.querySelectorAll(".mact").forEach(x => x.remove());
     const bar = document.createElement("div"); bar.className = "mact";
@@ -289,6 +290,27 @@ function ticks(c, m) {
   if (!r.of || !r.read) return `<span title="Sent">✓</span>`;
   if (r.read < r.of) return `<span class="tk" title="Read by ${r.read} of ${r.of}">✓✓ ${r.read}/${r.of}</span>`;
   return `<span class="tk rd" title="Read">✓✓</span>`;
+}
+
+// Our own voice-note player (the phone's built-in one shows a spinner and "--:--" on iPhone).
+// The recording is only turned into sound when ▶ is tapped; one note plays at a time.
+const vplay = { audio: null, id: null, url: null };
+async function playVoice(el, m) {
+  if (!m || !m.audio) return;
+  const btn = el.querySelector(".vp"), bar = el.querySelector(".vbar > div"), tm = el.querySelector(".vt");
+  if (vplay.id === m.id && vplay.audio) { if (vplay.audio.paused) vplay.audio.play(); else vplay.audio.pause(); return; }
+  if (vplay.audio) { vplay.audio.pause(); URL.revokeObjectURL(vplay.url); document.querySelectorAll(".vn .vp").forEach(b => b.textContent = "▶"); }
+  btn.textContent = "…";
+  try {
+    const blob = await (await fetch(m.audio)).blob();
+    vplay.url = URL.createObjectURL(blob); vplay.id = m.id; vplay.audio = new Audio(vplay.url);
+    const a = vplay.audio, total = m.seconds || 0;
+    a.onplay = () => { btn.textContent = "❚❚"; };
+    a.onpause = () => { btn.textContent = "▶"; };
+    a.ontimeupdate = () => { const d = isFinite(a.duration) && a.duration > 0 ? a.duration : total || 1; bar.style.width = Math.min(100, a.currentTime / d * 100) + "%"; tm.textContent = S.fmtSecs(a.currentTime); };
+    a.onended = () => { btn.textContent = "▶"; bar.style.width = "0%"; tm.textContent = S.fmtSecs(total); vplay.id = null; vplay.audio = null; URL.revokeObjectURL(vplay.url); };
+    await a.play();
+  } catch (e) { btn.textContent = "▶"; toast("This phone can't play that voice note."); }
 }
 
 // Voice notes: tap 🎤 to record, ✕ to cancel, ➤ to send. Max 3 minutes.
