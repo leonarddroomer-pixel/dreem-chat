@@ -8,7 +8,7 @@ header { background:var(--g); color:#fff; padding:12px 14px; padding-top:calc(12
 header h1 { font-size:19px; margin:0; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 header button { background:none; border:0; color:#fff; font-size:22px; padding:4px 8px; cursor:pointer; }
 .tabs { display:flex; background:var(--g); }
-.tabs button { flex:1; background:none; border:0; color:#cfe3d6; padding:10px; font-size:15px; font-weight:600; border-bottom:3px solid transparent; }
+.tabs button { flex:1; background:none; border:0; color:#cfe3d6; padding:10px 4px; font-size:14px; white-space:nowrap; font-weight:600; border-bottom:3px solid transparent; }
 .tabs button.on { color:#fff; border-color:#fff; }
 main { flex:1; overflow-y:auto; -webkit-overflow-scrolling:touch; }
 .row { display:flex; align-items:center; gap:12px; padding:12px 14px; border-bottom:1px solid var(--line); cursor:pointer; }
@@ -104,3 +104,10 @@ input[type=text], input[type=password], input[type=tel], select { width:100%; pa
 .pv .pvb { display:flex; gap:10px; padding:10px; padding-bottom:calc(10px + env(safe-area-inset-bottom)); }
 .pv .pvb .btn { margin:0; flex:1; }
 .who-h { padding:8px 14px 4px; font-weight:700; color:var(--g); background:#f6f8f7; border-bottom:1px solid var(--line); }
+.buy .bb { display:flex; flex-direction:column; gap:6px; flex:none; }
+.buy .mini { border:0; border-radius:14px; padding:6px 12px; background:#e7f3ee; color:var(--g); font-weight:700; }
+.buy .mini.no { background:#f1f1f1; color:#555; font-weight:600; }
+.buy.urg { background:#fff5f4; border-left:4px solid #b00; }
+.buy.done { opacity:.65; }
+.tag.urg { background:#b00; color:#fff; }
+.mact button + button { margin-left:6px; }
