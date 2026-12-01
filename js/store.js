@@ -353,3 +353,78 @@ export const dismissSuggestion = sg => updateDoc(doc(db, "suggestions", sg.id), 
 
 // Owner sets a new PIN for someone who forgot theirs (done on the server).
 export const resetPin = (uid, pin) => callApi("resetPin", { uid, pin: String(pin) });
+
+// ---------- location (work phones; see the Location Policy) ----------
+// Only the latest position per person is kept (locations/{uid}); owner and managers can see it.
+const WORK_HOURS = [5, 20]; // 05:00–20:00 phone time
+const inWorkHours = () => { const h = new Date().getHours(); return h >= WORK_HOURS[0] && h < WORK_HOURS[1]; };
+export function shareLocation(force) {
+  return new Promise((resolve, reject) => {
+    if (!state.user || !navigator.geolocation) return reject(new Error("This phone can't share its location here."));
+    if (!force && !inWorkHours()) return resolve(null);
+    navigator.geolocation.getCurrentPosition(async pos => {
+      const c = pos.coords;
+      try {
+        await setDoc(doc(db, "locations", state.user.uid), {
+          lat: Math.round(c.latitude * 1e6) / 1e6, lng: Math.round(c.longitude * 1e6) / 1e6, acc: Math.round(c.accuracy || 0),
+          at: serverTimestamp(), by: force ? "request" : "auto"
+        });
+        resolve(c);
+      } catch (e) { reject(e); }
+    }, e => reject(new Error(e.code === 1 ? "Location is blocked. Allow location for this app in the phone settings." : "Could not get a GPS fix. Try again outside.")),
+    { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 });
+  });
+}
+// While the app is open in work hours: send on start, when it comes back to the screen, and every 15 minutes.
+let locTimer = null;
+export function startLocationSharing() {
+  const go = () => { if (document.visibilityState === "visible") shareLocation(false).catch(() => {}); };
+  go();
+  document.addEventListener("visibilitychange", go);
+  clearInterval(locTimer); locTimer = setInterval(go, 15 * 60 * 1000);
+}
+export function watchLocations(cb) {
+  return onSnapshot(collection(db, "locations"), snap => cb(snap.docs.map(d => ({ uid: d.id, ...d.data(TS) }))), () => cb([]));
+}
+// Owner/managers: ask one person (uid) or everyone ("all") to send their location now.
+export const requestLocation = uid => callApi("locate", { uid });
+
+// ---------- photos and attachments (Firebase Storage, chats/{chatId}/...) ----------
+const MAX_FILE = 20 * 1024 * 1024;
+let storageMod = null;
+async function storage() {
+  storageMod ||= await import("https://www.gstatic.com/firebasejs/11.0.2/firebase-storage.js");
+  return { ...storageMod, st: storageMod.getStorage(app) };
+}
+// Photos are shrunk on the phone first (longest side 1600 px, JPEG) so they send fast on farm signal.
+export async function shrinkPhoto(file) {
+  const img = await createImageBitmap(file).catch(() => null);
+  if (!img) return { blob: file, w: 0, h: 0 };
+  const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+  const c = document.createElement("canvas"); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+  c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+  const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.75));
+  return { blob: blob && blob.size < file.size ? blob : file, w: c.width, h: c.height };
+}
+// kind: "image" or "file". onProgress(0..1). Caption goes in text.
+export async function sendAttachment(chat, file, kind, caption = "", onProgress) {
+  const uid = state.user.uid;
+  let blob = file, w = 0, h = 0;
+  if (kind === "image") ({ blob, w, h } = await shrinkPhoto(file));
+  if (blob.size > MAX_FILE) throw new Error("That file is too big (max 20 MB).");
+  const ref = doc(collection(db, "chats", chat.id, "messages"));
+  const name = (kind === "image" ? "photo.jpg" : file.name || "file").replace(/[^\w.\- ]/g, "_").slice(0, 80);
+  const { st, ref: sref, uploadBytesResumable, getDownloadURL } = await storage();
+  const r = sref(st, `chats/${chat.id}/${ref.id}-${name}`);
+  const task = uploadBytesResumable(r, blob, { contentType: kind === "image" ? "image/jpeg" : (file.type || "application/octet-stream") });
+  await new Promise((res, rej) => task.on("state_changed", s => onProgress && onProgress(s.bytesTransferred / s.totalBytes), rej, res));
+  const url = await getDownloadURL(r);
+  caption = String(caption || "").trim().slice(0, 4000);
+  const label = kind === "image" ? "📷 Photo" : "📎 " + name;
+  const b = writeBatch(db);
+  b.set(ref, { from: uid, type: kind, url, name, size: blob.size, w, h, mime: kind === "image" ? "image/jpeg" : (file.type || ""), text: caption,
+    at: serverTimestamp(), companyId: chat.companyId || null, siteId: chat.siteId || null });
+  b.update(doc(db, "chats", chat.id), { lastText: (caption ? label + ": " + caption : label).slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
+  await b.commit();
+  notifyServer(chat.id, ref.id);
+}
