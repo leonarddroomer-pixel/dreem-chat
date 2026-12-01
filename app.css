@@ -103,3 +103,4 @@ input[type=text], input[type=password], input[type=tel], select { width:100%; pa
 .pv textarea { width:100%; box-sizing:border-box; font:inherit; font-size:16px; padding:10px; border-radius:10px; border:0; resize:vertical; }
 .pv .pvb { display:flex; gap:10px; padding:10px; padding-bottom:calc(10px + env(safe-area-inset-bottom)); }
 .pv .pvb .btn { margin:0; flex:1; }
+.who-h { padding:8px 14px 4px; font-weight:700; color:var(--g); background:#f6f8f7; border-bottom:1px solid var(--line); }
