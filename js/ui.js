@@ -46,7 +46,7 @@ async function boot() {
     if (unsubLists) { unsubLists(); unsubLists = null; lists = []; }
     if (unsubSug) { unsubSug(); unsubSug = null; suggestions = []; }
     if (me && !me.error) {
-      unsubTasks = S.watchTasks(list => { tasks = list; if (view.name === "home") render(); });
+      unsubTasks = S.watchTasks(list => { tasks = list; if (view.name === "home") render(); else if (view.name === "chat") drawMessages(lastList); });
       unsubLists = S.watchLists(l => { lists = l; if (view.name === "home") render(); });
       unsubSug = S.watchSuggestions(l => { suggestions = l; if (view.name === "chat") drawMessages(lastList); });
       view = { name: "home", tab: "chats" }; askNotify(); S.startLocationSharing();
@@ -250,9 +250,10 @@ function drawMessages(list) {
       : m.type === "file" ? `<a class="file" href="${esc(m.url)}" target="_blank" rel="noopener">📄 ${esc(m.name)}<span class="small"> · ${Math.max(1, Math.round((m.size || 0) / 1024))} KB</span></a>${cap}`
       : esc(m.text);
     out += `<div class="b ${mine ? "me" : ""}" data-mid="${m.id}">${!mine && c?.type === "group" ? `<div class="who">${esc(S.state.staff[m.from]?.name || "")}</div>` : ""}${body}
-      <div class="meta">${ms_ ? new Date(ms_).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""} ${mine && c ? ticks(c, m) : ""}</div></div>`;
-    const sg = mine && suggestions.find(x => x.msgId === m.id);
-    if (sg) out += `<div class="sug" data-sg="${sg.id}"><div>💡 To-do for <b>${esc(sg.assignee ? (sg.assignee === me ? "me" : S.state.staff[sg.assignee]?.name || "?") : "?")}</b>${sg.due && sg.due !== S.today() ? " by " + esc(sg.due) : " today"}${sg.block ? " · " + esc(sg.block) : ""}:<br>${esc(sg.text)}</div>
+      ${taskLine(m)}<div class="meta">${ms_ ? new Date(ms_).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""} ${mine && c ? ticks(c, m) : ""}</div></div>`;
+    // AI suggestion: shown to everyone in the chat; anyone can add it (for anyone, via "Change") or dismiss it.
+    const sg = suggestions.find(x => x.msgId === m.id);
+    if (sg) out += `<div class="sug ${mine ? "" : "them"}" data-sg="${sg.id}"><div>💡 Suggested to-do for <b>${esc(sg.assignee ? (sg.assignee === me ? "me" : S.state.staff[sg.assignee]?.name || "?") : "?")}</b>${sg.due && sg.due !== S.today() ? " by " + esc(sg.due) : " today"}${sg.block ? " · " + esc(sg.block) : ""}:<br>${esc(sg.text)}</div>
       <div class="sbtn"><button data-a="add">Add to-do</button><button data-a="edit">Change</button><button data-a="no">No</button></div></div>`;
   }
   ms.innerHTML = out;
@@ -264,6 +265,10 @@ function drawMessages(list) {
       else if (b.dataset.a === "no") await S.dismissSuggestion(sg);
       else push({ name: "newTask", chatId: view.id, msgId: sg.msgId, text: sg.text, assignee: sg.assignee, due: sg.due, sgId: sg.id, tab: "chats" });
     } catch (e) { toast(friendly(e)); }
+  });
+  ms.querySelectorAll("[data-ackm]").forEach(b => b.onclick = async ev => {
+    ev.stopPropagation(); b.disabled = true;
+    try { await S.ackTask(tasks.find(x => x.id === b.dataset.ackm)); toast("👍 Marked as seen"); } catch (e) { toast(friendly(e)); b.disabled = false; }
   });
   ms.querySelectorAll("[data-vn]").forEach(el => el.querySelector(".vp").onclick = ev => { ev.stopPropagation(); playVoice(el, older.concat(lastList).find(x => x.id === el.dataset.vn)); });
   ms.querySelectorAll("[data-mid]").forEach(el => el.onclick = e => {
@@ -290,6 +295,15 @@ function ticks(c, m) {
   if (!r.of || !r.read) return `<span title="Sent">✓</span>`;
   if (r.read < r.of) return `<span class="tk" title="Read by ${r.read} of ${r.of}">✓✓ ${r.read}/${r.of}</span>`;
   return `<span class="tk rd" title="Read">✓✓</span>`;
+}
+
+// Under a "📌 To-do for…" message: the person it is for taps "Got it"; the sender sees "✓ seen".
+function taskLine(m) {
+  if (!m.taskId) return "";
+  const t = tasks.find(x => x.id === m.taskId), me = S.state.me.uid;
+  if (!t || t.status !== "open" || t.createdBy === t.assignee) return "";
+  if (!t.ackAt) return t.assignee === me ? `<button class="ackb" data-ackm="${t.id}">👍 Got it</button>` : `<div class="small unseen">Not seen yet</div>`;
+  return `<div class="small seen">✓ Seen by ${esc(S.state.staff[t.assignee]?.name || "")}</div>`;
 }
 
 // Our own voice-note player (the phone's built-in one shows a spinner and "--:--" on iPhone).
@@ -357,7 +371,8 @@ function drawTodo(m) {
   const row = t => {
     const late = t.status === "open" && t.due < td, who = S.state.staff[t.assignee]?.name || "", by = S.state.staff[t.createdBy]?.name || "";
     return `<div class="check task ${late ? "late" : ""} ${t.status}"><input type="checkbox" data-tk="${t.id}" ${t.status === "done" ? "checked" : ""}>
-      <div style="flex:1"><div>${esc(t.text)}</div><div class="small">${t.listId && listSel === "all" ? `<span class="tag" style="margin:0 4px 0 0">${esc(listName(t.listId))}</span>` : ""}${t.due === td ? "Today" : late ? "Overdue · " + esc(t.due) : esc(t.due)}${t.assignee !== me.uid ? " · for " + esc(who) : ""}${t.createdBy !== me.uid ? " · from " + esc(by) : ""}</div></div></div>`;
+      <div style="flex:1"><div>${esc(t.text)}</div><div class="small">${t.listId && listSel === "all" ? `<span class="tag" style="margin:0 4px 0 0">${esc(listName(t.listId))}</span>` : ""}${t.due === td ? "Today" : late ? "Overdue · " + esc(t.due) : esc(t.due)}${t.assignee !== me.uid ? " · for " + esc(who) : ""}${t.createdBy !== me.uid ? " · from " + esc(by) : ""}${t.status === "open" && t.createdBy !== t.assignee ? (t.ackAt ? ' · <span class="seen">✓ seen</span>' : ' · <span class="unseen">not seen yet</span>') : ""}</div></div>
+      ${t.status === "open" && t.assignee === me.uid && t.createdBy !== me.uid && !t.ackAt ? `<button class="mini" data-ack="${t.id}">Got it</button>` : ""}</div>`;
   };
   m.innerHTML = (S.isManager() ? `<div class="pad" style="padding-bottom:0"><select id="sc"><option value="mine">My to-do list</option><option value="all" ${taskScope === "all" ? "selected" : ""}>Everyone's to-do list</option></select></div>` : "") +
     `<div class="chips"><button data-ls="all" class="${listSel === "all" ? "on" : ""}">All</button>${lists.map(l => `<button data-ls="${l.id}" class="${listSel === l.id ? "on" : ""}">${esc(l.name)}</button>`).join("")}<button data-ls="none" class="${listSel === "none" ? "on" : ""}">No list</button>${S.canCreateGroups() ? `<button id="nl">＋ New list</button>` : ""}</div>` +
@@ -373,6 +388,10 @@ function drawTodo(m) {
     if (!name) return;
     try { listSel = await S.createList(name, me.companyIds?.[0]); toast("List created"); render(); } catch (e) { toast(friendly(e)); }
   };
+  m.querySelectorAll("[data-ack]").forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try { await S.ackTask(tasks.find(x => x.id === b.dataset.ack)); toast("👍 Marked as seen"); } catch (e) { toast(friendly(e)); b.disabled = false; }
+  });
   m.querySelectorAll("[data-tk]").forEach(cb => cb.onchange = async () => {
     const t = tasks.find(x => x.id === cb.dataset.tk);
     try { await S.setTaskDone(t, cb.checked); if (cb.checked) toast("Done ✓"); } catch (e) { toast(friendly(e)); cb.checked = !cb.checked; }
@@ -380,7 +399,9 @@ function drawTodo(m) {
 }
 function drawNewTask() {
   const me = S.state.me, chat = view.chatId && S.state.chats.find(c => c.id === view.chatId);
-  const people = (chat ? chat.members.map(u => S.state.staff[u]) : Object.values(S.state.staff)).filter(p => p && p.active).sort((a, b) => a.name.localeCompare(b.name));
+  // Anyone can be given the to-do: people in this chat first, then everyone else.
+  const inChat = u => chat && chat.members.includes(u) ? 0 : 1;
+  const people = Object.values(S.state.staff).filter(p => p && p.active).sort((a, b) => inChat(a.uid) - inChat(b.uid) || a.name.localeCompare(b.name));
   const other = view.assignee || (chat?.type === "direct" ? chat.members.find(u => u !== me.uid) : me.uid);
   h(`<header><button id="bk">←</button><h1>New to-do</h1></header><main class="pad">
     <label>What needs to be done</label><textarea id="tt" rows="3" style="width:100%;font:inherit;padding:10px;border:1px solid #ccc;border-radius:8px">${esc(view.text || "")}</textarea>
