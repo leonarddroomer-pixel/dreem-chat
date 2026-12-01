@@ -10,6 +10,7 @@ let tasks = [], unsubTasks = null, taskScope = "mine", lists = [], unsubLists = 
 // Drawn icons (emoji look different on every phone).
 const ICON_MIC = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>`;
 const ICON_SEND = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.4 20.4 21 12 3.4 3.6 3.4 10.2 15 12 3.4 13.8z"/></svg>`;
+const ICON_CLIP = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 6.5v10a4.5 4.5 0 0 1-9 0V5a3 3 0 0 1 6 0v10.5a1.5 1.5 0 0 1-3 0V6.5H9v9a3 3 0 0 0 6 0V5a4.5 4.5 0 0 0-9 0v11.5a6 6 0 0 0 12 0v-10h-1.5z"/></svg>`;
 let unsubMsgs = null, suggestions = [], unsubSug = null;
 
 function toast(msg) {
@@ -48,7 +49,9 @@ async function boot() {
       unsubTasks = S.watchTasks(list => { tasks = list; if (view.name === "home") render(); });
       unsubLists = S.watchLists(l => { lists = l; if (view.name === "home") render(); });
       unsubSug = S.watchSuggestions(l => { suggestions = l; if (view.name === "chat") drawMessages(lastList); });
-      view = { name: "home", tab: "chats" }; askNotify(); return render();
+      view = { name: "home", tab: "chats" }; askNotify(); S.startLocationSharing();
+      if (new URLSearchParams(location.search).has("locate")) { history.replaceState({}, "", "./"); answerLocate(); }
+      return render();
     }
     if (me?.error) toast(friendly(me.error));
     let setUp = true;
@@ -70,7 +73,7 @@ async function boot() {
 
 function render() {
   ({ setup: drawSetup, login: drawLogin, home: drawHome, chat: drawChat, newGroup: drawNewGroup,
-     info: drawInfo, newTask: drawNewTask, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe }[view.name] || (() => {}))();
+     info: drawInfo, map: drawMap, newTask: drawNewTask, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe }[view.name] || (() => {}))();
 }
 function go(v) { if (rec && v.name !== "chat") { rec.cancel = true; rec.mr.stop(); } if (unsubMsgs && v.name !== "chat") { unsubMsgs(); unsubMsgs = null; } view = v; render(); }
 window.addEventListener("popstate", () => { if (view.name !== "home" && S.state.me) go({ name: "home", tab: view.tab || "chats" }); });
@@ -122,17 +125,23 @@ function drawPin(staffId, name) {
 }
 
 // ---------- home: chats / people / admin ----------
+// The tab bar is shown on the home screen and inside a chat (tap a tab to jump straight there).
+function tabsBar(tab) {
+  const me = S.state.me, myOpen = tasks.filter(t => t.assignee === me.uid && t.status === "open").length;
+  const unread = S.state.chats.filter(S.isUnread).length;
+  const tabs = [["chats", "Chats"], ["todo", "To-do" + (myOpen ? ` (${myOpen})` : "")], ["people", "People"]].concat(S.isOwner() ? [["admin", "Admin"]] : []);
+  return `<div class="tabs">${tabs.map(([k, l]) => `<button data-t="${k}" class="${k === tab ? "on" : ""}">${l}${k === "chats" && unread ? ` (${unread})` : ""}</button>`).join("")}</div>`;
+}
+function wireTabs() { document.querySelectorAll("[data-t]").forEach(b => b.onclick = () => go({ name: "home", tab: b.dataset.t })); }
 function drawHome() {
   const tab = view.tab || "chats", me = S.state.me;
-  const myOpen = tasks.filter(t => t.assignee === me.uid && t.status === "open").length;
-  const tabs = [["chats", "Chats"], ["todo", "To-do" + (myOpen ? ` (${myOpen})` : "")], ["people", "People"]].concat(S.isOwner() ? [["admin", "Admin"]] : []);
   const unread = S.state.chats.filter(S.isUnread).length;
   document.title = unread ? `(${unread}) dreem Chat` : "dreem Chat";
   h(`<header><h1>dreem Chat</h1><button id="upd" title="Update the app">⟳</button><button id="meBtn" title="Me">☰</button></header>
-    <div class="tabs">${tabs.map(([k, l]) => `<button data-t="${k}" class="${k === tab ? "on" : ""}">${l}${k === "chats" && unread ? ` (${unread})` : ""}</button>`).join("")}</div>
+    ${tabsBar(tab)}
     ${offlineBar()}<main id="m"></main>
     ${tab === "chats" && S.canCreateGroups() ? `<button class="fab" id="fab" title="New group">＋</button>` : ""}`);
-  document.querySelectorAll("[data-t]").forEach(b => b.onclick = () => go({ name: "home", tab: b.dataset.t }));
+  wireTabs();
   document.getElementById("meBtn").onclick = () => push({ name: "me" });
   document.getElementById("upd").onclick = forceUpdate;
   const fab = document.getElementById("fab"); if (fab) fab.onclick = () => push({ name: "newGroup", tab });
@@ -151,7 +160,8 @@ function drawHome() {
     drawTodo(m);
   } else if (tab === "people") {
     const people = Object.values(S.state.staff).filter(p => p.active && p.uid !== me.uid).sort((a, b) => a.name.localeCompare(b.name));
-    m.innerHTML = people.map(p => `<div class="row" data-u="${p.uid}"><div class="av">${esc(initials(p.name))}</div><div class="t"><div class="n">${esc(p.name)}</div><div class="s">${esc((p.companyIds || []).join(", "))}</div></div></div>`).join("") || `<div class="pad small">No other people yet.</div>`;
+    m.innerHTML = (S.isManager() ? `<div class="pad"><button class="btn" id="wm">📍 Where's everyone</button></div>` : "") + people.map(p => `<div class="row" data-u="${p.uid}"><div class="av">${esc(initials(p.name))}</div><div class="t"><div class="n">${esc(p.name)}</div><div class="s">${esc((p.companyIds || []).join(", "))}</div></div></div>`).join("") || `<div class="pad small">No other people yet.</div>`;
+    const wm = document.getElementById("wm"); if (wm) wm.onclick = () => push({ name: "map", tab });
     m.querySelectorAll("[data-u]").forEach(r => r.onclick = async () => {
       try { const id = await S.openDirect(r.dataset.u); push({ name: "chat", id, tab: "chats" }); } catch (e) { toast(friendly(e)); }
     });
@@ -177,11 +187,34 @@ function drawChat() {
   const c = S.state.chats.find(x => x.id === view.id);
   if (!c) { h(`<header><button id="bk">←</button><h1>Loading…</h1></header><main></main>`); document.getElementById("bk").onclick = () => history.back(); return; }
   h(`<header><button id="bk">←</button><h1 id="ct"></h1>${c.type === "group" ? '<button id="inf" title="Group info">ⓘ</button>' : ""}</header>
+    ${tabsBar("chats")}
     ${offlineBar()}<div class="msgs" id="ms"></div>
-    <div class="compose" id="cmp"><textarea id="tx" rows="1" placeholder="Message"></textarea><button id="sd" title="Voice note">${ICON_MIC}</button></div>
+    <div class="attach" id="att" hidden><button data-pick="fcam">📷 Take photo</button><button data-pick="fimg">🖼️ Photo from phone</button><button data-pick="fdoc">📄 Document</button></div>
+    <div class="upbar" id="upb" hidden><div id="upf"></div></div>
+    <input type="file" id="fcam" accept="image/*" capture="environment" hidden><input type="file" id="fimg" accept="image/*" multiple hidden><input type="file" id="fdoc" hidden>
+    <div class="compose" id="cmp"><button id="clip" class="x" title="Photo or file">${ICON_CLIP}</button><textarea id="tx" rows="1" placeholder="Message"></textarea><button id="sd" title="Voice note">${ICON_MIC}</button></div>
     <div class="compose rec" id="rec" hidden><button id="rx" class="x" title="Cancel">✕</button><div class="rt"><span class="rdot"></span><span id="rtm">0:00</span><span class="small">Recording – tap ➤ to send</span></div><button id="rs" title="Send voice note">${ICON_SEND}</button></div>`);
   drawChatHeader();
+  wireTabs();
   document.getElementById("bk").onclick = () => history.back();
+  // Photos and files: 📎 → camera / gallery / document. Text in the message box is sent as the caption.
+  const att = document.getElementById("att");
+  document.getElementById("clip").onclick = () => { att.hidden = !att.hidden; };
+  att.querySelectorAll("[data-pick]").forEach(b => b.onclick = () => { att.hidden = true; document.getElementById(b.dataset.pick).click(); });
+  ["fcam", "fimg", "fdoc"].forEach(id => document.getElementById(id).onchange = async e => {
+    const files = [...e.target.files]; e.target.value = "";
+    if (!files.length) return;
+    if (!navigator.onLine) return toast("No signal – photos and files need signal to send.");
+    const cur = S.state.chats.find(x => x.id === view.id), txe = document.getElementById("tx");
+    const caption = txe.value; txe.value = ""; txe.style.height = "";
+    const bar = document.getElementById("upb"), fill = document.getElementById("upf");
+    for (const [i, f] of files.entries()) {
+      bar.hidden = false; fill.style.width = "0%";
+      try { await S.sendAttachment(cur, f, id === "fdoc" && !/^image\//.test(f.type) ? "file" : "image", i === 0 ? caption : "", p => { fill.style.width = Math.round(p * 100) + "%"; }); }
+      catch (err) { toast(friendly(err)); }
+    }
+    bar.hidden = true;
+  });
   const inf = document.getElementById("inf"); if (inf) inf.onclick = () => push({ name: "info", id: c.id, tab: view.tab });
   const tx = document.getElementById("tx");
   const send = () => { const cur = S.state.chats.find(x => x.id === view.id); S.sendText(cur, tx.value); tx.value = ""; tx.style.height = ""; sd.blur(); tx.focus(); };
@@ -211,7 +244,11 @@ function drawMessages(list) {
     const ms_ = S.tsMs(m.at), d = ms_ ? new Date(ms_).toDateString() : day;
     if (d !== day) { day = d; out += `<div class="day">${when(ms_) && /:/.test(when(ms_)) ? "Today" : when(ms_)}</div>`; }
     const mine = m.from === me;
-    const body = m.type === "voice" ? `<audio controls preload="none" src="${m.audio}"></audio><div class="small">🎤 ${S.fmtSecs(m.seconds || 0)}</div>` : esc(m.text);
+    const cap = m.text ? `<div class="cap">${esc(m.text)}</div>` : "";
+    const body = m.type === "voice" ? `<audio controls preload="none" src="${m.audio}"></audio><div class="small">🎤 ${S.fmtSecs(m.seconds || 0)}</div>`
+      : m.type === "image" ? `<a href="${esc(m.url)}" target="_blank" rel="noopener"><img class="ph" src="${esc(m.url)}" loading="lazy" alt="Photo" ${m.w ? `width="${m.w}" height="${m.h}"` : ""}></a>${cap}`
+      : m.type === "file" ? `<a class="file" href="${esc(m.url)}" target="_blank" rel="noopener">📄 ${esc(m.name)}<span class="small"> · ${Math.max(1, Math.round((m.size || 0) / 1024))} KB</span></a>${cap}`
+      : esc(m.text);
     out += `<div class="b ${mine ? "me" : ""}" data-mid="${m.id}">${!mine && c?.type === "group" ? `<div class="who">${esc(S.state.staff[m.from]?.name || "")}</div>` : ""}${body}
       <div class="meta">${ms_ ? new Date(ms_).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""} ${mine && c ? ticks(c, m) : ""}</div></div>`;
     const sg = mine && suggestions.find(x => x.msgId === m.id);
@@ -229,7 +266,7 @@ function drawMessages(list) {
     } catch (e) { toast(friendly(e)); }
   });
   ms.querySelectorAll("[data-mid]").forEach(el => el.onclick = e => {
-    if (e.target.closest("audio")) return;
+    if (e.target.closest("audio") || e.target.closest("a")) return;
     const msg = older.concat(lastList).find(x => x.id === el.dataset.mid); if (!msg || msg.taskId) return;
     ms.querySelectorAll(".mact").forEach(x => x.remove());
     const bar = document.createElement("div"); bar.className = "mact";
@@ -445,11 +482,14 @@ function drawMe() {
     <label>New 6-digit PIN</label><input id="p" type="password" inputmode="numeric" maxlength="6">
     <button class="btn sec" id="cp">Change my PIN</button>
     <button class="btn sec" id="nt">Turn on notifications</button>
+    <button class="btn sec" id="sl">📍 Share my location now</button>
+    <div class="small" style="margin:6px 0 10px">This is a work phone: while the app is open between 05:00 and 20:00 it shares its location with management, and managers can ask for it (see the Location Policy).</div>
     <button class="btn sec" id="up2">⟳ Update the app</button><div class="small" id="ver" style="text-align:center;margin-top:6px"></div>
     <button class="btn red" id="so">Sign out</button><div class="err" id="e"></div></main>`);
   document.getElementById("bk").onclick = () => history.back();
   document.getElementById("cp").onclick = async () => { try { await S.changeMyPin(val("p")); toast("PIN changed"); } catch (e) { document.getElementById("e").textContent = friendly(e.code?.includes("requires-recent-login") ? { message: "Sign out and in again, then change your PIN." } : e); } };
   document.getElementById("nt").onclick = () => askNotify(true);
+  document.getElementById("sl").onclick = answerLocate;
   document.getElementById("up2").onclick = forceUpdate;
   caches.keys().then(k => { const v = k.find(x => x.startsWith("dreem-chat-")); document.getElementById("ver").textContent = v ? "Version " + v.replace("dreem-chat-", "") : ""; }).catch(() => {});
   document.getElementById("so").onclick = () => S.signOutNow();
@@ -487,6 +527,75 @@ function notifyIncoming(chats) {
     } else if (view.name !== "chat" || view.id !== c.id) toast(`${title}: ${c.lastText}`);
   }
 }
-navigator.serviceWorker?.addEventListener("message", e => { if (e.data?.chat && S.state.me) push({ name: "chat", id: e.data.chat, tab: "chats" }); });
+navigator.serviceWorker?.addEventListener("message", e => {
+  if (!S.state.me) return;
+  if (e.data?.locate) return answerLocate();
+  if (e.data?.chat) push({ name: "chat", id: e.data.chat, tab: "chats" });
+});
+
+// ---------- location ----------
+function answerLocate() {
+  toast("Getting your location…");
+  S.shareLocation(true).then(() => toast("📍 Location sent")).catch(e => toast(e.message));
+}
+// Leaflet map (loaded only when a manager opens the map). Satellite photos so blocks are easy to see.
+function loadLeaflet() {
+  if (window.L) return Promise.resolve(window.L);
+  return loadLeaflet._p ||= new Promise((res, rej) => {
+    const css = document.createElement("link"); css.rel = "stylesheet"; css.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"; document.head.appendChild(css);
+    const js = document.createElement("script"); js.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"; js.onload = () => res(window.L); js.onerror = () => { loadLeaflet._p = null; rej(new Error("Map could not load – no signal?")); };
+    document.head.appendChild(js);
+  });
+}
+const ago = ms => { const m = Math.round((Date.now() - ms) / 60000); return m < 1 ? "just now" : m < 60 ? m + " min ago" : m < 1440 ? Math.round(m / 60) + " h ago" : when(ms); };
+let unsubLoc = null;
+function drawMap() {
+  h(`<header><button id="bk">←</button><h1>Where's everyone</h1></header>
+    <div id="map"></div>
+    <div class="pad" style="padding-bottom:4px"><button class="btn" id="ra">Ask everyone for their location</button></div>
+    <main id="ll"></main>`);
+  document.getElementById("bk").onclick = () => history.back();
+  document.getElementById("ra").onclick = async ev => {
+    ev.target.disabled = true;
+    try { const r = await S.requestLocation("all"); toast(r.pushed ? `Asked ${r.pushed} phone(s) – positions appear here as they answer` : "No phones have notifications on yet"); } catch (e) { toast(friendly(e)); }
+    ev.target.disabled = false;
+  };
+  let map = null, layer = null, locs = [], first = true;
+  const draw = () => {
+    const ll = document.getElementById("ll"); if (!ll) return;
+    const staff = Object.values(S.state.staff).filter(p => p.active).sort((a, b) => a.name.localeCompare(b.name));
+    ll.innerHTML = staff.map(p => {
+      const l = locs.find(x => x.uid === p.uid), t = l && S.tsMs(l.at), old = t && Date.now() - t > 3600000;
+      return `<div class="row"><div class="av">${esc(initials(p.name))}</div><div class="t"><div class="n">${esc(p.name)}</div>
+        <div class="s ${old ? "old" : ""}">${l ? `${ago(t)} · ±${l.acc} m · <a href="https://maps.google.com/?q=${l.lat},${l.lng}" target="_blank" rel="noopener">Open in Maps</a>` : "No location yet"}</div></div>
+        ${p.uid === S.state.me.uid ? "" : `<button class="mini" data-rq="${p.uid}">Ask</button>`}</div>`;
+    }).join("");
+    ll.querySelectorAll("[data-rq]").forEach(b => b.onclick = async () => {
+      b.disabled = true;
+      try { const r = await S.requestLocation(b.dataset.rq); toast(r.pushed ? "Asked – the position appears when they tap the alert" : "That phone has notifications off"); } catch (e) { toast(friendly(e)); }
+    });
+    if (!map || !window.L) return;
+    layer.clearLayers();
+    const pts = [];
+    for (const l of locs) {
+      const p = S.state.staff[l.uid]; if (!p || !p.active) continue;
+      const t = S.tsMs(l.at), old = t && Date.now() - t > 3600000;
+      L.circle([l.lat, l.lng], { radius: Math.min(l.acc || 0, 300), weight: 1, color: old ? "#999" : "#1e88e5", fillOpacity: .1 }).addTo(layer);
+      L.marker([l.lat, l.lng], { icon: L.divIcon({ className: "pin" + (old ? " old" : ""), html: esc(p.name.split(" ")[0]), iconSize: null }) })
+        .bindPopup(`<b>${esc(p.name)}</b><br>${ago(t)} · ±${l.acc} m`).addTo(layer);
+      pts.push([l.lat, l.lng]);
+    }
+    if (first && pts.length) { first = false; pts.length > 1 ? map.fitBounds(pts, { padding: [40, 40], maxZoom: 17 }) : map.setView(pts[0], 16); }
+  };
+  if (unsubLoc) unsubLoc();
+  unsubLoc = S.watchLocations(l => { if (view.name !== "map") { unsubLoc && unsubLoc(); unsubLoc = null; return; } locs = l; draw(); });
+  draw();
+  loadLeaflet().then(L => {
+    if (view.name !== "map") return;
+    map = L.map("map", { zoomControl: true }).setView([-32.95, 19.15], 12);
+    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "Imagery © Esri" }).addTo(map);
+    layer = L.layerGroup().addTo(map); draw();
+  }).catch(e => { const m = document.getElementById("map"); if (m) m.innerHTML = `<div class="pad small">${esc(e.message)}</div>`; });
+}
 
 boot();
