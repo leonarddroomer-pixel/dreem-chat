@@ -9,6 +9,8 @@ export const firebaseConfig = {
 };
 export const VAPID_KEY = "BGRCnMdHha7YLZ8CFWa7SSHP9lHL0VPfYGsl7ofcktnPxrpXDR_uREbZng2QPq43-pLQSKGDJnl0R6EOisLtrTQ";
 // Staff sign in with staff ID + 6-digit PIN; Firebase sees it as email/password.
+// dreem Chat server (Cloud Run function "api", Johannesburg).
+export const API_URL = "https://api-996759068285.africa-south1.run.app";
 export const STAFF_EMAIL_DOMAIN = "staff.dreem-chat.app";
 export const SDK = "https://www.gstatic.com/firebasejs/11.0.2";
 export const DEFAULT_COMPANIES = [

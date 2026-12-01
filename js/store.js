@@ -1,6 +1,6 @@
 // App logic for dreem Team Chat: auth, staff, chats, messages.
 // No DOM code here, so the same module can be reused in a native (Capacitor) build.
-import { firebaseConfig, STAFF_EMAIL_DOMAIN, DEFAULT_COMPANIES } from "./config.js";
+import { firebaseConfig, STAFF_EMAIL_DOMAIN, DEFAULT_COMPANIES, VAPID_KEY, API_URL } from "./config.js";
 import { initializeApp, deleteApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
 import {
   getAuth, connectAuthEmulator, signInWithEmailAndPassword, createUserWithEmailAndPassword,
@@ -190,13 +190,14 @@ export function sendText(chat, text) {
   if (!text) return;
   const uid = state.user.uid;
   const b = writeBatch(db);
-  b.set(doc(collection(db, "chats", chat.id, "messages")), {
+  const ref = doc(collection(db, "chats", chat.id, "messages"));
+  b.set(ref, {
     from: uid, text: text.slice(0, 4000), type: "text", at: serverTimestamp(),
     companyId: chat.companyId || null, siteId: chat.siteId || null
   });
   b.update(doc(db, "chats", chat.id), { lastText: text.slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
-  // Not awaited: Firestore shows it at once and sends when there is signal.
-  b.commit().catch(e => emit({ type: "error", error: e }));
+  // Not awaited: Firestore shows it at once and sends when there is signal; then the server pushes it.
+  b.commit().then(() => notifyServer(chat.id, ref.id)).catch(e => emit({ type: "error", error: e }));
 }
 // Voice note stored inside the message (small Opus/AAC recording as a data URL, max ~3 minutes).
 export const MAX_VOICE_CHARS = 900000;
@@ -204,12 +205,13 @@ export function sendVoice(chat, dataUrl, seconds) {
   if (!dataUrl || dataUrl.length > MAX_VOICE_CHARS) throw new Error("Voice note is too long. Keep it under 3 minutes.");
   const uid = state.user.uid;
   const b = writeBatch(db);
-  b.set(doc(collection(db, "chats", chat.id, "messages")), {
+  const ref = doc(collection(db, "chats", chat.id, "messages"));
+  b.set(ref, {
     from: uid, type: "voice", audio: dataUrl, seconds: Math.round(seconds), text: "", at: serverTimestamp(),
     companyId: chat.companyId || null, siteId: chat.siteId || null
   });
   b.update(doc(db, "chats", chat.id), { lastText: "🎤 Voice note (" + fmtSecs(seconds) + ")", lastAt: serverTimestamp(), lastFrom: uid });
-  b.commit().catch(e => emit({ type: "error", error: e }));
+  b.commit().then(() => notifyServer(chat.id, ref.id)).catch(e => emit({ type: "error", error: e }));
 }
 export const fmtSecs = s => Math.floor(s / 60) + ":" + String(Math.round(s % 60)).padStart(2, "0");
 
@@ -300,3 +302,54 @@ export async function setTaskDone(task, done) {
   }
   await b.commit();
 }
+
+// ---------- server (push notifications, AI to-do suggestions, PIN reset) ----------
+export async function callApi(action, data = {}) {
+  if (!state.user) throw new Error("Not signed in");
+  const token = await state.user.getIdToken();
+  const r = await fetch(API_URL, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token }, body: JSON.stringify({ action, ...data }) });
+  const j = await r.json().catch(() => ({ ok: false, error: "Server error " + r.status }));
+  if (!j.ok) throw new Error(j.error || "Server error");
+  return j;
+}
+// Messages whose push has not gone out yet (e.g. sent with no signal) are retried when signal returns.
+const pending = new Map();
+async function notifyServer(chatId, msgId) {
+  pending.set(msgId, chatId);
+  try { await callApi("notify", { chatId, msgId }); pending.delete(msgId); } catch (e) { /* retried on "online" */ }
+}
+if (typeof window !== "undefined") window.addEventListener("online", () => [...pending].forEach(([m, c]) => notifyServer(c, m)));
+
+// Push notifications: ask permission, get this phone's push token, save it under prefs/{uid}.tokens.
+export async function enablePush() {
+  if (!("Notification" in window) || !("serviceWorker" in navigator)) throw new Error("This phone does not support notifications here. Add the app to the home screen first.");
+  const p = await Notification.requestPermission();
+  if (p !== "granted") throw new Error("Notifications are blocked in the phone settings.");
+  const { getMessaging, getToken, isSupported } = await import("https://www.gstatic.com/firebasejs/11.0.2/firebase-messaging.js");
+  if (!(await isSupported())) throw new Error("Push is not supported in this browser.");
+  const reg = await navigator.serviceWorker.ready;
+  const t = await getToken(getMessaging(app), { vapidKey: VAPID_KEY, serviceWorkerRegistration: reg });
+  if (!t) throw new Error("Could not get a push token.");
+  await setDoc(doc(db, "prefs", state.user.uid), { tokens: arrayUnion(t) }, { merge: true });
+  localStorage.setItem("dreemPush", "1");
+  return t;
+}
+// Refresh the token quietly on each start if push was switched on before.
+export function refreshPush() {
+  try { if (localStorage.getItem("dreemPush") === "1" && Notification.permission === "granted") enablePush().catch(() => {}); } catch (e) {}
+}
+
+// AI to-do suggestions: the server reads each new text message and may suggest a to-do for the sender to confirm.
+export function watchSuggestions(cb) {
+  const q = query(collection(db, "suggestions"), where("from", "==", state.user.uid), where("status", "==", "open"));
+  return onSnapshot(q, snap => cb(snap.docs.map(d => ({ id: d.id, ...d.data() }))), () => cb([]));
+}
+export async function acceptSuggestion(sg, edits = {}) {
+  const chat = state.chats.find(c => c.id === sg.chatId);
+  await createTask({ chat, msgId: sg.msgId, text: edits.text ?? sg.text, assignee: edits.assignee || sg.assignee || state.user.uid, due: edits.due || sg.due, listId: edits.listId || null });
+  await updateDoc(doc(db, "suggestions", sg.id), { status: "added" });
+}
+export const dismissSuggestion = sg => updateDoc(doc(db, "suggestions", sg.id), { status: "no" });
+
+// Owner sets a new PIN for someone who forgot theirs (done on the server).
+export const resetPin = (uid, pin) => callApi("resetPin", { uid, pin: String(pin) });

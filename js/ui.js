@@ -7,7 +7,7 @@ const initials = n => String(n || "?").split(/\s+/).map(w => w[0]).join("").slic
 const h = html => { $app.innerHTML = html; };
 let view = { name: "boot" };
 let tasks = [], unsubTasks = null, taskScope = "mine", lists = [], unsubLists = null, listSel = "all";
-let unsubMsgs = null;
+let unsubMsgs = null, suggestions = [], unsubSug = null;
 
 function toast(msg) {
   const t = document.getElementById("toast");
@@ -40,9 +40,11 @@ async function boot() {
     if (unsubMsgs) { unsubMsgs(); unsubMsgs = null; }
     if (unsubTasks) { unsubTasks(); unsubTasks = null; tasks = []; }
     if (unsubLists) { unsubLists(); unsubLists = null; lists = []; }
+    if (unsubSug) { unsubSug(); unsubSug = null; suggestions = []; }
     if (me && !me.error) {
       unsubTasks = S.watchTasks(list => { tasks = list; if (view.name === "home") render(); });
       unsubLists = S.watchLists(l => { lists = l; if (view.name === "home") render(); });
+      unsubSug = S.watchSuggestions(l => { suggestions = l; if (view.name === "chat") drawMessages(lastList); });
       view = { name: "home", tab: "chats" }; askNotify(); return render();
     }
     if (me?.error) toast(friendly(me.error));
@@ -203,8 +205,20 @@ function drawMessages(list) {
     const body = m.type === "voice" ? `<audio controls preload="none" src="${m.audio}"></audio><div class="small">🎤 ${S.fmtSecs(m.seconds || 0)}</div>` : esc(m.text);
     out += `<div class="b ${mine ? "me" : ""}" data-mid="${m.id}">${!mine && c?.type === "group" ? `<div class="who">${esc(S.state.staff[m.from]?.name || "")}</div>` : ""}${body}
       <div class="meta">${ms_ ? new Date(ms_).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""} ${mine && c ? ticks(c, m) : ""}</div></div>`;
+    const sg = mine && suggestions.find(x => x.msgId === m.id);
+    if (sg) out += `<div class="sug" data-sg="${sg.id}"><div>💡 To-do for <b>${esc(sg.assignee ? (sg.assignee === me ? "me" : S.state.staff[sg.assignee]?.name || "?") : "?")}</b>${sg.due && sg.due !== S.today() ? " by " + esc(sg.due) : " today"}${sg.block ? " · " + esc(sg.block) : ""}:<br>${esc(sg.text)}</div>
+      <div class="sbtn"><button data-a="add">Add to-do</button><button data-a="edit">Change</button><button data-a="no">No</button></div></div>`;
   }
   ms.innerHTML = out;
+  ms.querySelectorAll("[data-sg] button").forEach(b => b.onclick = async ev => {
+    ev.stopPropagation();
+    const sg = suggestions.find(x => x.id === b.closest("[data-sg]").dataset.sg); if (!sg) return;
+    try {
+      if (b.dataset.a === "add") { await S.acceptSuggestion(sg); toast("Added to the to-do list"); }
+      else if (b.dataset.a === "no") await S.dismissSuggestion(sg);
+      else push({ name: "newTask", chatId: view.id, msgId: sg.msgId, text: sg.text, assignee: sg.assignee, due: sg.due, sgId: sg.id, tab: "chats" });
+    } catch (e) { toast(friendly(e)); }
+  });
   ms.querySelectorAll("[data-mid]").forEach(el => el.onclick = e => {
     if (e.target.closest("audio")) return;
     const msg = older.concat(lastList).find(x => x.id === el.dataset.mid); if (!msg || msg.taskId) return;
@@ -299,18 +313,18 @@ function drawTodo(m) {
 function drawNewTask() {
   const me = S.state.me, chat = view.chatId && S.state.chats.find(c => c.id === view.chatId);
   const people = (chat ? chat.members.map(u => S.state.staff[u]) : Object.values(S.state.staff)).filter(p => p && p.active).sort((a, b) => a.name.localeCompare(b.name));
-  const other = chat?.type === "direct" ? chat.members.find(u => u !== me.uid) : me.uid;
+  const other = view.assignee || (chat?.type === "direct" ? chat.members.find(u => u !== me.uid) : me.uid);
   h(`<header><button id="bk">←</button><h1>New to-do</h1></header><main class="pad">
     <label>What needs to be done</label><textarea id="tt" rows="3" style="width:100%;font:inherit;padding:10px;border:1px solid #ccc;border-radius:8px">${esc(view.text || "")}</textarea>
     <label>For</label><select id="ta">${people.map(p => `<option value="${p.uid}" ${p.uid === other ? "selected" : ""}>${esc(p.uid === me.uid ? "Me (" + p.name + ")" : p.name)}</option>`).join("")}</select>
     <label>List</label><select id="tl"><option value="">No list</option>${lists.map(l => `<option value="${l.id}" ${view.listId === l.id ? "selected" : ""}>${esc(l.name)}</option>`).join("")}</select>
-    <label>By when</label><input id="td" type="date" value="${S.today()}" style="width:100%;padding:10px;font:inherit;border:1px solid #ccc;border-radius:8px">
+    <label>By when</label><input id="td" type="date" value="${esc(view.due || S.today())}" style="width:100%;padding:10px;font:inherit;border:1px solid #ccc;border-radius:8px">
     <button class="btn" id="go">Add to to-do list</button><div class="err" id="e"></div>
     ${chat ? `<div class="small" style="margin-top:10px">A note is posted in the chat, and a "finished" message when it is ticked off.</div>` : ""}</main>`);
   document.getElementById("bk").onclick = () => history.back();
   document.getElementById("go").onclick = async ev => {
     ev.target.disabled = true;
-    try { await S.createTask({ chat, msgId: view.msgId, text: document.getElementById("tt").value, assignee: document.getElementById("ta").value, due: document.getElementById("td").value, listId: document.getElementById("tl").value }); toast("Added to the to-do list"); history.back(); }
+    try { await S.createTask({ chat, msgId: view.msgId, text: document.getElementById("tt").value, assignee: document.getElementById("ta").value, due: document.getElementById("td").value, listId: document.getElementById("tl").value }); if (view.sgId) S.dismissSuggestion({ id: view.sgId }).catch(() => {}); toast("Added to the to-do list"); history.back(); }
     catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
   };
 }
@@ -392,13 +406,21 @@ async function drawEditStaff() {
     <div class="check" style="padding-left:0"><input type="checkbox" id="cg" ${p.canCreateGroups ? "checked" : ""}> Can create groups</div>`}
     <button class="btn" id="sv">Save</button>
     ${own ? "" : `<button class="btn red" id="ac">${p.active ? "Deactivate (blocks sign-in)" : "Reactivate"}</button>`}
-    <div class="small" style="margin-top:14px">To change someone's PIN: they can do it themselves under ☰. If they forgot it, deactivate them and add them again with a new staff ID (PIN reset by the owner comes with the server part).</div>
+    ${own ? "" : `<label>Forgot their PIN? Set a new 6-digit PIN</label><input id="np" type="password" inputmode="numeric" maxlength="6"><button class="btn sec" id="rp">Set new PIN</button>`}
+    <div class="small" style="margin-top:14px">People can also change their own PIN under ☰.</div>
     <div class="err" id="e"></div></main>`);
   document.getElementById("bk").onclick = () => history.back();
   document.getElementById("sv").onclick = async () => {
     const patch = { name: val("n"), companyIds: [...document.querySelectorAll("[data-co]:checked")].map(x => x.dataset.co) };
     if (!own) { patch.role = document.getElementById("r").value; patch.canCreateGroups = document.getElementById("cg").checked; }
     try { await S.updateStaff(p.uid, patch); toast("Saved"); history.back(); } catch (e) { document.getElementById("e").textContent = friendly(e); }
+  };
+  const rp = document.getElementById("rp");
+  if (rp) rp.onclick = async () => {
+    const pin = val("np"); if (!/^\d{6}$/.test(pin)) return toast("The PIN must be 6 digits.");
+    rp.disabled = true;
+    try { await S.resetPin(p.uid, pin); toast("New PIN set – tell " + p.name); document.getElementById("np").value = ""; } catch (e) { toast(friendly(e)); }
+    rp.disabled = false;
   };
   const ac = document.getElementById("ac");
   if (ac) ac.onclick = async () => { try { await S.updateStaff(p.uid, { active: !p.active }); toast("Saved"); history.back(); } catch (e) { toast(friendly(e)); } };
@@ -436,9 +458,11 @@ async function forceUpdate() {
 }
 
 // ---------- notifications (while the app is open or in the background) ----------
+// force = the person tapped "Turn on notifications": ask permission and register this phone for push.
 function askNotify(force) {
-  if (!("Notification" in window)) return force && toast("This phone does not support notifications here. Add the app to the home screen first.");
-  if (Notification.permission === "default" || force) Notification.requestPermission().then(p => force && toast(p === "granted" ? "Notifications on" : "Notifications blocked in phone settings"));
+  if (!force) return S.refreshPush();
+  toast("Turning on notifications…");
+  S.enablePush().then(() => toast("Notifications on for this phone")).catch(e => toast(e.message));
 }
 function notifyIncoming(chats) {
   for (const c of chats) {
