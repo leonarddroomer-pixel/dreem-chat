@@ -1,5 +1,5 @@
 // Service worker: keeps the app shell and Firebase SDK on the phone so the app opens instantly, even offline.
-const CACHE = "dreem-chat-v7";
+const CACHE = "dreem-chat-v8";
 const SDK = "https://www.gstatic.com/firebasejs/11.0.2/";
 const SHELL = ["./", "index.html", "app.css", "js/ui.js", "js/store.js", "js/config.js", "manifest.json", "icon.svg", "icon-192.png", "icon-512.png",
   SDK + "firebase-app.js", SDK + "firebase-auth.js", SDK + "firebase-firestore.js"];
@@ -16,6 +16,15 @@ self.addEventListener("fetch", e => {
     const hit = await c.match(e.request, { ignoreSearch: true });
     const net = fetch(e.request, { cache: "no-cache" }).then(r => { if (r.ok) c.put(e.request, r.clone()); return r; }).catch(() => hit);
     return hit || net;
+  }));
+});
+// Push from the dreem Chat server (FCM data message): show it unless the app is open on screen.
+self.addEventListener("push", e => {
+  let d = {};
+  try { const j = e.data ? e.data.json() : {}; d = j.data || j; } catch (err) {}
+  e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(cs => {
+    if (cs.some(c => c.visibilityState === "visible")) return;
+    return self.registration.showNotification(d.title || "dreem Chat", { body: d.body || "", tag: d.chatId || "dreem", renotify: true, icon: "icon-192.png", badge: "icon-192.png", data: { chat: d.chatId } });
   }));
 });
 self.addEventListener("notificationclick", e => {

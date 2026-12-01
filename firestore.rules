@@ -70,6 +70,14 @@ service cloud.firestore {
       allow update, delete: if isOwner();
     }
 
+    // AI to-do suggestions (written by the server). Only the sender sees them and can only say yes or no.
+    match /suggestions/{id} {
+      allow read: if active() && resource.data.from == request.auth.uid;
+      allow update: if active() && resource.data.from == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status in ['added', 'no'];
+    }
+
     match /chats/{chatId} {
       function isMember() { return active() && request.auth.uid in resource.data.members; }
       function isAdmin() { return active() && request.auth.uid in resource.data.admins; }
