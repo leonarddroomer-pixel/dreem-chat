@@ -394,6 +394,14 @@ function drawTodo(m) {
   else if (listSel !== "all") scoped = scoped.filter(t => t.listId === listSel);
   const listName = id => lists.find(l => l.id === id)?.name || "";
   const open = scoped.filter(t => t.status === "open").sort((a, b) => a.due.localeCompare(b.due));
+  // Everyone's list: grouped by person, A–Z, each person's to-dos by due date.
+  const nameOf = t => S.state.staff[t.assignee]?.name || "?";
+  const openHtml = () => {
+    if (!(S.isManager() && taskScope === "all")) return open.map(row).join("");
+    const by = {};
+    open.forEach(t => (by[nameOf(t)] ||= []).push(t));
+    return Object.keys(by).sort((a, b) => a.localeCompare(b)).map(n => `<div class="who-h">${esc(n)} (${by[n].length})</div>` + by[n].map(row).join("")).join("");
+  };
   const done = scoped.filter(t => t.status === "done").sort((a, b) => S.tsMs(b.doneAt) - S.tsMs(a.doneAt)).slice(0, 20);
   const row = t => {
     const late = t.status === "open" && t.due < td, who = S.state.staff[t.assignee]?.name || "", by = S.state.staff[t.createdBy]?.name || "";
@@ -404,7 +412,7 @@ function drawTodo(m) {
   m.innerHTML = (S.isManager() ? `<div class="pad" style="padding-bottom:0"><select id="sc"><option value="mine">My to-do list</option><option value="all" ${taskScope === "all" ? "selected" : ""}>Everyone's to-do list</option></select></div>` : "") +
     `<div class="chips"><button data-ls="all" class="${listSel === "all" ? "on" : ""}">All</button>${lists.map(l => `<button data-ls="${l.id}" class="${listSel === l.id ? "on" : ""}">${esc(l.name)}</button>`).join("")}<button data-ls="none" class="${listSel === "none" ? "on" : ""}">No list</button>${S.canCreateGroups() ? `<button id="nl">＋ New list</button>` : ""}</div>` +
     `<div class="pad" style="padding-bottom:4px;padding-top:4px"><button class="btn sec" id="nt" style="margin-top:6px">＋ New to-do</button></div>` +
-    `<div class="sect">Open (${open.length})</div>` + (open.map(row).join("") || `<div class="pad small">Nothing open. Tap a message in a chat to add it here.</div>`) +
+    `<div class="sect">Open (${open.length})</div>` + (openHtml() || `<div class="pad small">Nothing open. Tap a message in a chat to add it here.</div>`) +
     (done.length ? `<div class="sect">Done</div>` + done.map(row).join("") : "");
   const sc = document.getElementById("sc"); if (sc) sc.onchange = () => { taskScope = sc.value; render(); };
   document.getElementById("nt").onclick = () => push({ name: "newTask", tab: "todo", text: "", listId: ["all", "none"].includes(listSel) ? "" : listSel });
