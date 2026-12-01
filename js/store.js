@@ -101,7 +101,7 @@ function startAll() {
     const prev = new Map(state.chats.map(c => [c.id, c.lastAt]));
     state.chats = TSsnap.docs.map(d => ({ id: d.id, ...d.data(TS) }))
       .sort((a, b) => (tsMs(b.lastAt) || tsMs(b.createdAt)) - (tsMs(a.lastAt) || tsMs(a.createdAt)));
-    const fresh = state.chats.filter(c => prev.size && tsMs(c.lastAt) > tsMs(prev.get(c.id)) && c.lastFrom !== uid);
+    const fresh = state.chats.filter(c => !c.archived && prev.size && tsMs(c.lastAt) > tsMs(prev.get(c.id)) && c.lastFrom !== uid);
     emit("chats");
     if (fresh.length) emit({ type: "incoming", chats: fresh });
   }));
@@ -117,7 +117,7 @@ export function chatTitle(c) {
   }
   return c.name || "Group";
 }
-export const isUnread = c => c.lastAt && c.lastFrom !== state.user.uid && tsMs(c.lastAt) > (state.prefs.lastRead?.[c.id] || 0);
+export const isUnread = c => !c.archived && c.lastAt && c.lastFrom !== state.user.uid && tsMs(c.lastAt) > (state.prefs.lastRead?.[c.id] || 0);
 export const isChatAdmin = c => isOwner() || (c.admins || []).includes(state.user.uid);
 
 export async function markRead(chatId) {
@@ -165,6 +165,10 @@ export async function createGroup({ name, companyId, memberUids, adminUids }) {
   });
   return ref.id;
 }
+// Owner archives a group: it disappears from everyone's chat list and nobody can post in it,
+// but all messages, photos and to-do history are kept (the owner can still open it and restore it).
+export const archiveGroup = (chatId, on) => updateDoc(doc(db, "chats", chatId),
+  { archived: !!on, archivedAt: on ? serverTimestamp() : null, archivedBy: state.user.uid });
 export const renameGroup = (id, name) => updateDoc(doc(db, "chats", id), { name: name.trim() });
 export const addMember = (id, u) => updateDoc(doc(db, "chats", id), { members: arrayUnion(u) });
 export const removeMember = (id, u) => updateDoc(doc(db, "chats", id), { members: arrayRemove(u), admins: arrayRemove(u) });
