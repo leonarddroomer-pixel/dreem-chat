@@ -241,6 +241,8 @@ export async function addStaff({ name, staffId, pin, companyIds, role, canCreate
 export async function updateStaff(uid, patch) {
   const b = writeBatch(db);
   b.update(doc(db, "staff", uid), patch);
+  // Location Policy: a deactivated person's last position is deleted.
+  if (patch.active === false) b.delete(doc(db, "locations", uid));
   const s = state.staff[uid];
   if (s && ("active" in patch || "name" in patch)) {
     b.set(doc(db, "loginNames", s.staffId), { name: patch.name ?? s.name, active: patch.active ?? s.active }, { merge: true });
@@ -282,14 +284,22 @@ export async function createTask({ chat, msgId, text, assignee, due, listId }) {
     companyId: chat?.companyId || state.me.companyIds?.[0] || null, siteId: null, block: null,
     createdAt: serverTimestamp(), doneAt: null
   });
+  let mref = null;
   if (chat) {
     const who = assignee === uid ? "me" : (state.staff[assignee]?.name || "");
     const line = `📌 To-do for ${who}: ${text}` + (due && due !== today() ? ` (by ${due})` : " (today)");
-    b.set(doc(collection(db, "chats", chat.id, "messages")), { from: uid, type: "text", text: line.slice(0, 4000), at: serverTimestamp(), companyId: chat.companyId || null, siteId: null, taskId: ref.id });
+    mref = doc(collection(db, "chats", chat.id, "messages"));
+    b.set(mref, { from: uid, type: "text", text: line.slice(0, 4000), at: serverTimestamp(), companyId: chat.companyId || null, siteId: null, taskId: ref.id });
     b.update(doc(db, "chats", chat.id), { lastText: line.slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
   }
   await b.commit();
+  // Tell the person: through the chat (push to its members), or directly if the to-do was made outside a chat.
+  if (chat) notifyServer(chat.id, mref.id);
+  else if (assignee !== uid) callApi("taskPush", { taskId: ref.id }).catch(() => {});
+  return ref.id;
 }
+// The person it is for taps "Got it" so the sender knows it has been seen.
+export const ackTask = task => updateDoc(doc(db, "tasks", task.id), { ackAt: serverTimestamp(), ackBy: state.user.uid });
 export async function setTaskDone(task, done) {
   const uid = state.user.uid;
   const b = writeBatch(db);
@@ -340,16 +350,18 @@ export function refreshPush() {
 }
 
 // AI to-do suggestions: the server reads each new text message and may suggest a to-do for the sender to confirm.
+// Everyone in the chat sees the suggestion (owner sees all); anyone can add it for anyone or dismiss it.
 export function watchSuggestions(cb) {
-  const q = query(collection(db, "suggestions"), where("from", "==", state.user.uid), where("status", "==", "open"));
-  return onSnapshot(q, snap => cb(snap.docs.map(d => ({ id: d.id, ...d.data() }))), () => cb([]));
+  const q = isOwner() ? query(collection(db, "suggestions"), where("status", "==", "open"))
+    : query(collection(db, "suggestions"), where("members", "array-contains", state.user.uid));
+  return onSnapshot(q, snap => cb(snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(s => s.status === "open")), () => cb([]));
 }
 export async function acceptSuggestion(sg, edits = {}) {
   const chat = state.chats.find(c => c.id === sg.chatId);
   await createTask({ chat, msgId: sg.msgId, text: edits.text ?? sg.text, assignee: edits.assignee || sg.assignee || state.user.uid, due: edits.due || sg.due, listId: edits.listId || null });
-  await updateDoc(doc(db, "suggestions", sg.id), { status: "added" });
+  await updateDoc(doc(db, "suggestions", sg.id), { status: "added", by: state.user.uid });
 }
-export const dismissSuggestion = sg => updateDoc(doc(db, "suggestions", sg.id), { status: "no" });
+export const dismissSuggestion = sg => updateDoc(doc(db, "suggestions", sg.id), { status: "no", by: state.user.uid });
 
 // Owner sets a new PIN for someone who forgot theirs (done on the server).
 export const resetPin = (uid, pin) => callApi("resetPin", { uid, pin: String(pin) });
