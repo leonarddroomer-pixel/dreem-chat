@@ -1,5 +1,5 @@
 // Service worker: keeps the app shell and Firebase SDK on the phone so the app opens instantly, even offline.
-const CACHE = "dreem-chat-v11";
+const CACHE = "dreem-chat-v12";
 const SDK = "https://www.gstatic.com/firebasejs/11.0.2/";
 const SHELL = ["./", "index.html", "app.css", "js/ui.js", "js/store.js", "js/config.js", "manifest.json", "icon.svg", "icon-192.png", "icon-512.png",
   SDK + "firebase-app.js", SDK + "firebase-auth.js", SDK + "firebase-firestore.js"];
@@ -23,14 +23,20 @@ self.addEventListener("push", e => {
   let d = {};
   try { const j = e.data ? e.data.json() : {}; d = j.data || j; } catch (err) {}
   e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(cs => {
-    if (cs.some(c => c.visibilityState === "visible")) return;
+    const open = cs.find(c => c.visibilityState === "visible");
+    // A location request: if the app is on screen, answer straight away; otherwise ask the person to tap.
+    if (d.type === "locate") {
+      if (open) { open.postMessage({ locate: true }); return; }
+      return self.registration.showNotification(d.title || "Location requested", { body: d.body || "Tap to share where you are", tag: "locate", renotify: true, requireInteraction: true, icon: "icon-192.png", badge: "icon-192.png", data: { locate: true } });
+    }
+    if (open) return;
     return self.registration.showNotification(d.title || "dreem Chat", { body: d.body || "", tag: d.chatId || "dreem", renotify: true, icon: "icon-192.png", badge: "icon-192.png", data: { chat: d.chatId } });
   }));
 });
 self.addEventListener("notificationclick", e => {
   e.notification.close();
-  const chat = e.notification.data && e.notification.data.chat;
+  const data = e.notification.data || {}, chat = data.chat, locate = !!data.locate;
   e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(cs => {
-    if (cs.length) { cs[0].focus(); cs[0].postMessage({ chat }); } else self.clients.openWindow("./");
+    if (cs.length) { cs[0].focus(); cs[0].postMessage({ chat, locate }); } else self.clients.openWindow(locate ? "./?locate=1" : "./");
   }));
 });
