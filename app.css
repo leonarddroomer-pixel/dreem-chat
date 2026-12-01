@@ -95,3 +95,11 @@ input[type=text], input[type=password], input[type=tel], select { width:100%; pa
 .archbar { padding:12px 14px; background:#f0f2f5; color:var(--mut); font-size:14px; text-align:center; padding-bottom:calc(12px + env(safe-area-inset-bottom)); }
 .row.arch .n { color:var(--mut); font-weight:600; }
 .b .vtx { margin-top:4px; padding:6px 8px; background:#0000000a; border-radius:8px; font-size:14px; white-space:pre-wrap; }
+.pv { position:fixed; inset:0; z-index:50; background:#111; color:#fff; display:flex; flex-direction:column; max-width:720px; margin:0 auto; }
+.pv main { flex:1; overflow-y:auto; padding:10px; }
+.pv .pvi { margin-bottom:14px; }
+.pv .pvi img { display:block; max-width:100%; max-height:45vh; margin:0 auto 8px; border-radius:8px; }
+.pv .pvf { padding:14px; background:#333; border-radius:8px; margin-bottom:8px; word-break:break-all; }
+.pv textarea { width:100%; box-sizing:border-box; font:inherit; font-size:16px; padding:10px; border-radius:10px; border:0; resize:vertical; }
+.pv .pvb { display:flex; gap:10px; padding:10px; padding-bottom:calc(10px + env(safe-area-inset-bottom)); }
+.pv .pvb .btn { margin:0; flex:1; }
