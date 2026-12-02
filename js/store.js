@@ -353,6 +353,26 @@ export function watchBuy(cb) {
   const u2 = onSnapshot(query(collection(db, "buy"), where("doneAt", ">=", new Date(Date.now() - 14 * 864e5))), s => { done = map(s); out(); });
   return () => { u1(); u2(); };
 }
+// ---------- dreemFIRE orders to ship (v23) ----------
+// ship/{key}: one row per order in "1. Ship today" of the dreemFIRE orders sheet (copied by the server every 15 min
+// after the 07:00 Qoblex refresh). status open → packed (ticked here or on the hub) → gone (no longer on the sheet,
+// i.e. shipped in Qoblex). meta/shipList.viewers = who sees the list (plus owner and managers).
+export function watchShip(cb) {
+  let unsubList = null;
+  const unsubMeta = onSnapshot(doc(db, "meta", "shipList"), m => {
+    const can = isManager() || (m.exists() && (m.data().viewers || []).includes(state.user?.uid));
+    if (!can) { if (unsubList) { unsubList(); unsubList = null; } return cb(null); }
+    if (unsubList) return;
+    unsubList = onSnapshot(query(collection(db, "ship"), where("status", "in", ["open", "packed"])),
+      s => cb(s.docs.map(d => ({ id: d.id, ...d.data(TS) }))), () => cb(null));
+  }, () => cb(null));
+  return () => { unsubMeta(); if (unsubList) unsubList(); };
+}
+export function setShipPacked(item, packed) {
+  return updateDoc(doc(db, "ship", item.id), packed
+    ? { status: "packed", packedAt: serverTimestamp(), packedBy: state.user.uid, packedName: state.me?.name || "" }
+    : { status: "open", packedAt: null, packedBy: null, packedName: null });
+}
 export async function createBuy({ chat, msgId, what, qty, forr, urgent, notes, buyer }) {
   const uid = state.user.uid;
   what = String(what || "").trim(); if (!what) throw new Error("Write what must be bought.");
