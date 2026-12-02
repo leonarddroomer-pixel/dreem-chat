@@ -71,6 +71,7 @@ async function boot() {
   S.onChange(what => {
     if (what?.type === "incoming") return notifyIncoming(what.chats);
     if (what?.type === "error") return toast(friendly(what.error));
+    if (what?.type === "sent") return sound("sent");
     if (view.name === "home" || (view.name === "info" && what === "chats")) render();
     if (view.name === "chat") {
       // A new chat may not be in the list yet when it opens; draw it as soon as it arrives.
@@ -836,6 +837,7 @@ function drawMe() {
     <button class="btn sec" id="cp">Change my PIN</button>
     ${S.isOwner() ? `<button class="btn sec" id="adm">⚙️ Admin – staff</button>` : ""}
     <button class="btn sec" id="nt">Turn on notifications</button>
+    <button class="btn sec" id="snd">${soundsOn() ? "🔔 Sounds on – tap to turn off" : "🔕 Sounds off – tap to turn on"}</button>
     <button class="btn sec" id="sl">📍 Share my location now</button>
     <div class="small" style="margin:6px 0 10px">This is a work phone: while the app is open between 05:00 and 20:00 it shares its location with management, and managers can ask for it (see the Location Policy).</div>
     <button class="btn sec" id="up2">⟳ Update the app</button><div class="small" id="ver" style="text-align:center;margin-top:6px"></div>
@@ -844,6 +846,12 @@ function drawMe() {
   const adm = document.getElementById("adm"); if (adm) adm.onclick = () => go({ name: "home", tab: "admin" });
   document.getElementById("cp").onclick = async () => { try { await S.changeMyPin(val("p")); toast("PIN changed"); } catch (e) { document.getElementById("e").textContent = friendly(e.code?.includes("requires-recent-login") ? { message: "Sign out and in again, then change your PIN." } : e); } };
   document.getElementById("nt").onclick = () => askNotify(true);
+  document.getElementById("snd").onclick = ev => {
+    const on = !soundsOn();
+    try { localStorage.setItem("dc-sounds", on ? "on" : "off"); } catch (e) {}
+    ev.target.textContent = on ? "🔔 Sounds on – tap to turn off" : "🔕 Sounds off – tap to turn on";
+    if (on) sound("sent");
+  };
   document.getElementById("sl").onclick = answerLocate;
   document.getElementById("up2").onclick = forceUpdate;
   caches.keys().then(k => { const v = k.find(x => x.startsWith("dreem-chat-")); document.getElementById("ver").textContent = v ? "Version " + v.replace("dreem-chat-", "") : ""; }).catch(() => {});
@@ -870,9 +878,30 @@ function askNotify(force) {
   toast("Turning on notifications…");
   S.enablePush().then(() => toast("Notifications on for this phone")).catch(e => toast(e.message));
 }
+// Sounds (made in the app, no sound files): a soft "pop" when my message reaches the server, a two-note chime
+// when a message comes in while the app is open (quieter in the chat that is open). On/off under ☰ (this phone only).
+let actx = null;
+const soundsOn = () => { try { return localStorage.getItem("dc-sounds") !== "off"; } catch (e) { return true; } };
+document.addEventListener("pointerdown", () => {
+  try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); if (actx.state === "suspended") actx.resume(); } catch (e) {}
+}, { capture: true });
+function sound(kind) {
+  if (!soundsOn() || !actx || document.hidden) return;
+  try {
+    const notes = kind === "sent" ? [[880, 0, 0.07, 0.12]] : kind === "here" ? [[660, 0, 0.09, 0.08]] : [[784, 0, 0.12, 0.16], [1047, 0.13, 0.16, 0.16]];
+    for (const [f, at, len, vol] of notes) {
+      const o = actx.createOscillator(), g = actx.createGain(), t = actx.currentTime + at;
+      o.type = "sine"; o.frequency.setValueAtTime(f, t);
+      if (kind === "sent") o.frequency.exponentialRampToValueAtTime(f * 1.5, t + len);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+      o.connect(g).connect(actx.destination); o.start(t); o.stop(t + len + 0.02);
+    }
+  } catch (e) {}
+}
 function notifyIncoming(chats) {
   for (const c of chats) {
-    if (view.name === "chat" && view.id === c.id && !document.hidden) continue;
+    if (view.name === "chat" && view.id === c.id && !document.hidden) { sound("here"); continue; }
+    sound("in");
     const who = S.state.staff[c.lastFrom]?.name || "";
     const title = c.type === "group" ? `${S.chatTitle(c)} – ${who}` : who;
     if (navigator.vibrate) navigator.vibrate(120);
