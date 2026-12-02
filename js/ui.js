@@ -221,12 +221,28 @@ function drawChat() {
   const att = document.getElementById("att");
   document.getElementById("clip").onclick = () => { att.hidden = !att.hidden; };
   att.querySelectorAll("[data-pick]").forEach(b => b.onclick = () => { att.hidden = true; document.getElementById(b.dataset.pick).click(); });
-  ["fcam", "fimg", "fdoc"].forEach(id => document.getElementById(id).onchange = async e => {
+  ["fcam", "fimg", "fdoc"].forEach(id => document.getElementById(id).onchange = e => {
     const files = [...e.target.files]; e.target.value = "";
+    sendFiles(files, id === "fdoc");
+  });
+  // Paste (Ctrl+V / long-press › Paste) or drag a photo, screenshot or file into the chat: same preview as 📎.
+  document.getElementById("tx").addEventListener("paste", e => {
+    const files = [...(e.clipboardData?.items || [])].filter(i => i.kind === "file").map(i => i.getAsFile()).filter(Boolean);
+    if (!files.length) return; // plain text pastes as normal
+    e.preventDefault();
+    sendFiles(files.map((f, i) => f.name && f.name !== "image.png" ? f : new File([f], `pasted-${Date.now()}-${i + 1}.${(f.type.split("/")[1] || "png").replace("jpeg", "jpg")}`, { type: f.type })), true);
+  });
+  const msEl = document.getElementById("ms");
+  ["dragover", "drop"].forEach(t => msEl.addEventListener(t, e => {
+    if (c.archived || !e.dataTransfer?.types?.includes("Files")) return;
+    e.preventDefault();
+    if (t === "drop") sendFiles([...e.dataTransfer.files], true);
+  }));
+  async function sendFiles(files, asDoc) {
     if (!files.length) return;
     if (!navigator.onLine) return toast("No signal – photos and files need signal to send.");
     const cur = S.state.chats.find(x => x.id === view.id), txe = document.getElementById("tx");
-    const items = files.map(f => ({ f, kind: id === "fdoc" && !/^image\//.test(f.type) ? "file" : "image" }));
+    const items = files.map(f => ({ f, kind: asDoc && !/^image\//.test(f.type) ? "file" : "image" }));
     // Preview with a description box per photo/file (like WhatsApp); anything already typed fills the first box.
     const capts = await describeFiles(items, txe.value);
     if (!capts) return;
@@ -239,7 +255,7 @@ function drawChat() {
       catch (err) { toast(friendly(err)); }
     }
     bar.hidden = true;
-  });
+  }
   const inf = document.getElementById("inf"); if (inf) inf.onclick = () => push({ name: "info", id: c.id, tab: view.tab });
   const tx = document.getElementById("tx");
   const send = () => { const cur = S.state.chats.find(x => x.id === view.id); if (!tx.value.trim()) return; S.sendText(cur, tx.value, replyFor()); setReply(null); tx.value = ""; tx.style.height = ""; sd.blur(); tx.focus(); };
