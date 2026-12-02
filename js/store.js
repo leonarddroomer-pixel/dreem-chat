@@ -211,7 +211,7 @@ export function sendText(chat, text, reply = null) {
   });
   b.update(doc(db, "chats", chat.id), { lastText: text.slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
   // Not awaited: Firestore shows it at once and sends when there is signal; then the server pushes it.
-  b.commit().then(() => notifyServer(chat.id, ref.id)).catch(e => emit({ type: "error", error: e }));
+  b.commit().then(() => { emit({ type: "sent" }); notifyServer(chat.id, ref.id); }).catch(e => emit({ type: "error", error: e }));
 }
 // Voice note stored inside the message (small Opus/AAC recording as a data URL, max ~3 minutes).
 export const MAX_VOICE_CHARS = 900000;
@@ -225,7 +225,7 @@ export function sendVoice(chat, dataUrl, seconds, reply = null) {
     companyId: chat.companyId || null, siteId: chat.siteId || null, ...(reply ? { reply: replyRef(reply) } : {})
   });
   b.update(doc(db, "chats", chat.id), { lastText: "🎤 Voice note (" + fmtSecs(seconds) + ")", lastAt: serverTimestamp(), lastFrom: uid });
-  b.commit().then(() => notifyServer(chat.id, ref.id)).catch(e => emit({ type: "error", error: e }));
+  b.commit().then(() => { emit({ type: "sent" }); notifyServer(chat.id, ref.id); }).catch(e => emit({ type: "error", error: e }));
 }
 // Forward a copy of a message into another chat (photos/files keep the same stored copy).
 export function forwardMessage(chat, m) {
@@ -239,7 +239,7 @@ export function forwardMessage(chat, m) {
   else d = { type: "text", text: (m.text || "").slice(0, 4000) };
   b.set(ref, { ...base, ...d });
   b.update(doc(db, "chats", chat.id), { lastText: ("↪ " + msgSnippet(m)).slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
-  b.commit().then(() => notifyServer(chat.id, ref.id)).catch(e => emit({ type: "error", error: e }));
+  b.commit().then(() => { emit({ type: "sent" }); notifyServer(chat.id, ref.id); }).catch(e => emit({ type: "error", error: e }));
 }
 export const fmtSecs = s => Math.floor(s / 60) + ":" + String(Math.round(s % 60)).padStart(2, "0");
 
@@ -552,5 +552,6 @@ export async function sendAttachment(chat, file, kind, caption = "", onProgress,
     at: serverTimestamp(), companyId: chat.companyId || null, siteId: chat.siteId || null, ...(reply ? { reply: replyRef(reply) } : {}) });
   b.update(doc(db, "chats", chat.id), { lastText: (caption ? label + ": " + caption : label).slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
   await b.commit();
+  emit({ type: "sent" });
   notifyServer(chat.id, ref.id);
 }
