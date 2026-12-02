@@ -13,7 +13,7 @@ const ICON_MIC = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 
 const ICON_SEND = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.4 20.4 21 12 3.4 3.6 3.4 10.2 15 12 3.4 13.8z"/></svg>`;
 const ICON_CLIP = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 6.5v10a4.5 4.5 0 0 1-9 0V5a3 3 0 0 1 6 0v10.5a1.5 1.5 0 0 1-3 0V6.5H9v9a3 3 0 0 0 6 0V5a4.5 4.5 0 0 0-9 0v11.5a6 6 0 0 0 12 0v-10h-1.5z"/></svg>`;
 let unsubMsgs = null, suggestions = [], unsubSug = null, buys = [], unsubBuy = null, notes = [], unsubNotes = null;
-let replyTo = null, fwdMsg = null;
+let replyTo = null, fwdMsg = null, ships = null, unsubShip = null;
 const BUYFOR = ["Packshed", "Farm", "Workshop", "Office", "Cleaning", "Other"];
 
 function toast(msg) {
@@ -50,7 +50,9 @@ async function boot() {
     if (unsubSug) { unsubSug(); unsubSug = null; suggestions = []; }
     if (unsubBuy) { unsubBuy(); unsubBuy = null; buys = []; }
     if (unsubNotes) { unsubNotes(); unsubNotes = null; notes = []; }
+    if (unsubShip) { unsubShip(); unsubShip = null; ships = null; }
     if (me && !me.error) {
+      unsubShip = S.watchShip(l => { ships = l; if (view.name === "home" && view.tab === "todo") render(); });
       unsubTasks = S.watchTasks(list => { tasks = list; if (view.name === "home") render(); else if (view.name === "chat") drawMessages(lastList); });
       unsubLists = S.watchLists(l => { lists = l; if (view.name === "home") render(); });
       unsubBuy = S.watchBuy(l => { buys = l; if (view.name === "home") render(); });
@@ -512,6 +514,8 @@ async function startVoice() {
 
 // ---------- to-do list ----------
 function drawTodo(m) {
+  if (listSel === "ship" && ships) return drawShip(m);
+  if (listSel === "ship") listSel = "all";
   const me = S.state.me, td = S.today();
   let scoped = S.isManager() && taskScope === "all" ? tasks : tasks.filter(t => t.assignee === me.uid);
   if (listSel === "none") scoped = scoped.filter(t => !t.listId);
@@ -534,7 +538,7 @@ function drawTodo(m) {
       ${t.status === "open" && t.assignee === me.uid && t.createdBy !== me.uid && !t.ackAt ? `<button class="mini" data-ack="${t.id}">Got it</button>` : ""}</div>`;
   };
   m.innerHTML = (S.isManager() ? `<div class="pad" style="padding-bottom:0"><select id="sc"><option value="mine">My to-do list</option><option value="all" ${taskScope === "all" ? "selected" : ""}>Everyone's to-do list</option></select></div>` : "") +
-    `<div class="chips"><button data-ls="all" class="${listSel === "all" ? "on" : ""}">All</button>${lists.map(l => `<button data-ls="${l.id}" class="${listSel === l.id ? "on" : ""}">${esc(l.name)}</button>`).join("")}<button data-ls="none" class="${listSel === "none" ? "on" : ""}">No list</button>${S.canCreateGroups() ? `<button id="nl">＋ New list</button>` : ""}</div>` +
+    `<div class="chips"><button data-ls="all" class="${listSel === "all" ? "on" : ""}">All</button>${lists.map(l => `<button data-ls="${l.id}" class="${listSel === l.id ? "on" : ""}">${esc(l.name)}</button>`).join("")}<button data-ls="none" class="${listSel === "none" ? "on" : ""}">No list</button>${shipChip()}${S.canCreateGroups() ? `<button id="nl">＋ New list</button>` : ""}</div>` +
     `<div class="pad" style="padding-bottom:4px;padding-top:4px"><button class="btn sec" id="nt" style="margin-top:6px">＋ New to-do</button></div>` +
     `<div class="sect">Open (${open.length})</div>` + (openHtml() || `<div class="pad small">Nothing open. Tap a message in a chat to add it here.</div>`) +
     (done.length ? `<div class="sect">Done</div>` + done.map(row).join("") : "");
@@ -554,6 +558,29 @@ function drawTodo(m) {
   m.querySelectorAll("[data-tk]").forEach(cb => cb.onchange = async () => {
     const t = tasks.find(x => x.id === cb.dataset.tk);
     try { await S.setTaskDone(t, cb.checked); if (cb.checked) toast("Done ✓"); } catch (e) { toast(friendly(e)); cb.checked = !cb.checked; }
+  });
+}
+// dreemFIRE orders to ship: a separate list (not counted with the to-dos). Ticking = packed; the order drops off
+// by itself once Qoblex shows it shipped (next refresh of the orders sheet).
+const shipChip = () => ships ? `<button data-ls="ship" class="${listSel === "ship" ? "on" : ""}">📦 Orders to ship (${ships.filter(x => x.status === "open").length})</button>` : "";
+function drawShip(m) {
+  const td = S.today(), days = d => d ? Math.round((new Date(td + "T12:00:00") - new Date(d + "T12:00:00")) / 864e5) : null;
+  const byDate = (a, b) => String(a.date).localeCompare(String(b.date)) || String(a.order).localeCompare(String(b.order), undefined, { numeric: true });
+  const open = ships.filter(x => x.status === "open").sort(byDate), packed = ships.filter(x => x.status === "packed").sort(byDate);
+  const row = x => {
+    const n = days(x.date);
+    return `<div class="check task ${x.status === "packed" ? "done" : n > 14 ? "late" : ""}"><input type="checkbox" data-sp="${x.id}" ${x.status === "packed" ? "checked" : ""}>
+      <div style="flex:1"><div><b>${esc(x.order)}</b> · ${esc(x.customer)}</div>
+      <div class="small">${esc(x.date)}${n !== null ? ` · ${n} day${n === 1 ? "" : "s"} old` : ""} · ${x.paid === "Paid" ? "paid" : '<span class="unseen">not paid</span>'} · ${x.invoiced === "Yes" ? "invoiced" : '<span class="unseen">not invoiced</span>'}${x.shipped === "Part" ? " · part shipped" : ""}${x.status === "packed" ? ` · <span class="seen">packed${x.packedName ? " by " + esc(x.packedName) : ""}</span>` : ""}</div></div></div>`;
+  };
+  m.innerHTML = `<div class="chips"><button data-ls="all">← To-dos</button>${shipChip()}</div>
+    <div class="pad small" style="padding-top:4px">From the dreemFIRE orders sheet (Qoblex, ${esc(ships[0]?.sheetDate || "this morning")}). Tick when packed; ship it in Qoblex as usual – it drops off the list after the next refresh.</div>
+    <div class="sect">To pack (${open.length})</div>${open.map(row).join("") || '<div class="pad small">Nothing to pack. 🎉</div>'}
+    ${packed.length ? `<div class="sect">Packed – waiting to show shipped in Qoblex (${packed.length})</div>` + packed.map(row).join("") : ""}`;
+  m.querySelectorAll("[data-ls]").forEach(b => b.onclick = () => { listSel = b.dataset.ls; render(); });
+  m.querySelectorAll("[data-sp]").forEach(cb => cb.onchange = async () => {
+    try { await S.setShipPacked(ships.find(x => x.id === cb.dataset.sp), cb.checked); if (cb.checked) toast("Packed ✓"); }
+    catch (e) { toast(friendly(e)); cb.checked = !cb.checked; }
   });
 }
 function drawNewTask() {
