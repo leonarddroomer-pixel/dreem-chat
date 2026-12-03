@@ -7,7 +7,7 @@ const initials = n => String(n || "?").split(/\s+/).map(w => w[0]).join("").slic
 const h = html => { $app.innerHTML = html; };
 let view = { name: "boot" };
 let showArchived = false;
-let tasks = [], unsubTasks = null, taskScope = "mine", lists = [], unsubLists = null, listSel = "all";
+let tasks = [], unsubTasks = null, taskScope = "mine", lists = [], unsubLists = null, listSel = "all", pfSel = "all";
 // Drawn icons (emoji look different on every phone).
 const ICON_MIC = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>`;
 const ICON_SEND = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.4 20.4 21 12 3.4 3.6 3.4 10.2 15 12 3.4 13.8z"/></svg>`;
@@ -84,7 +84,7 @@ async function boot() {
 
 function render() {
   ({ setup: drawSetup, login: drawLogin, home: drawHome, chat: drawChat, newGroup: drawNewGroup,
-     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe }[view.name] || (() => {}))();
+     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe, vis: drawVis }[view.name] || (() => {}))();
   drawSide();
 }
 function go(v) { if (rec && v.name !== "chat") { rec.cancel = true; rec.mr.stop(); } if (unsubMsgs && v.name !== "chat") { unsubMsgs(); unsubMsgs = null; } view = v; render(); }
@@ -183,10 +183,11 @@ function drawHome() {
     });
   } else if (tab === "admin") {
     const all = Object.values(S.state.staff).sort((a, b) => a.name.localeCompare(b.name));
-    m.innerHTML = `<div class="pad"><button class="btn" id="add">Add a person</button><button class="btn sec" id="mds">⟳ Sync responsibilities from Master Data</button></div><div class="sect">Staff (${all.length})</div>` +
+    m.innerHTML = `<div class="pad"><button class="btn" id="add">Add a person</button><button class="btn sec" id="vis">👁 Who sees whose to-dos</button><button class="btn sec" id="mds">⟳ Sync responsibilities from Master Data</button></div><div class="sect">Staff (${all.length})</div>` +
       all.map(p => `<div class="row" data-u="${p.uid}"><div class="av">${esc(initials(p.name))}</div><div class="t"><div class="n">${esc(p.name)}${p.active ? "" : '<span class="tag">inactive</span>'}</div>
         <div class="s">${esc(p.staffId)} · ${esc(p.role)}${p.canCreateGroups ? " · can create groups" : ""} · ${esc((p.companyIds || []).join(", "))}</div></div></div>`).join("");
     document.getElementById("add").onclick = () => push({ name: "addStaff", tab });
+    document.getElementById("vis").onclick = () => push({ name: "vis", tab });
     document.getElementById("mds").onclick = async ev => {
       ev.target.disabled = true; toast("Reading the Master Data sheet…");
       try { const r = await S.callApi("syncDuties"); toast(`Matched ${r.matched.length}` + (r.unmatched.length ? ` · not in Master Data: ${r.unmatched.join(", ")}` : "")); }
@@ -593,8 +594,19 @@ async function startVoice() {
 function drawTodo(m) {
   if (listSel === "ship" && ships) return drawShip(m);
   if (listSel === "ship") listSel = "all";
-  const me = S.state.me, td = S.today();
-  let scoped = S.isManager() && taskScope === "all" ? tasks : tasks.filter(t => t.assignee === me.uid);
+  const me = S.state.me, td = S.today(), own = S.isOwner();
+  // Whose list: mine, one person I may see, or everyone I may see (owner: everyone; others: the owner's grid).
+  const seeable = (own ? Object.values(S.state.staff).filter(p => p.active && p.uid !== me.uid).map(p => p.uid) : Object.keys(S.state.todoSee || {}).filter(u => u !== me.uid))
+    .filter(u => S.state.staff[u]).sort((a, b) => S.state.staff[a].name.localeCompare(S.state.staff[b].name));
+  if (taskScope !== "mine" && taskScope !== "all" && !seeable.includes(taskScope)) taskScope = "mine";
+  if (taskScope === "all" && !seeable.length) taskScope = "mine";
+  let scoped = taskScope === "all" ? tasks : tasks.filter(t => t.assignee === (taskScope === "mine" ? me.uid : taskScope));
+  // Portfolios (owner's own list): dreemFIRE / dreemFRUIT / Personal / Other, plus "To check" for AI-suggested ones.
+  const showPf = own && taskScope === "mine";
+  const pfOf = t => t.portfolio || "other";
+  if (showPf && pfSel === "check") scoped = scoped.filter(t => t.pfCheck && t.status === "open");
+  else if (showPf && pfSel !== "all") scoped = scoped.filter(t => pfOf(t) === pfSel);
+  const toCheck = own ? tasks.filter(t => t.assignee === me.uid && t.pfCheck && t.status === "open").length : 0;
   if (listSel === "none") scoped = scoped.filter(t => !t.listId);
   else if (listSel !== "all") scoped = scoped.filter(t => t.listId === listSel);
   const listName = id => lists.find(l => l.id === id)?.name || "";
@@ -602,7 +614,7 @@ function drawTodo(m) {
   // Everyone's list: grouped by person, A–Z, each person's to-dos by due date.
   const nameOf = t => S.state.staff[t.assignee]?.name || "?";
   const openHtml = () => {
-    if (!(S.isManager() && taskScope === "all")) return open.map(row).join("");
+    if (taskScope !== "all") return open.map(row).join("");
     const by = {};
     open.forEach(t => (by[nameOf(t)] ||= []).push(t));
     return Object.keys(by).sort((a, b) => a.localeCompare(b)).map(n => `<div class="who-h">${esc(n)} (${by[n].length})</div>` + by[n].map(row).join("")).join("");
@@ -612,15 +624,26 @@ function drawTodo(m) {
     const late = t.status === "open" && t.due < td, who = S.state.staff[t.assignee]?.name || "", by = S.state.staff[t.createdBy]?.name || "";
     return `<div class="check task ${late ? "late" : ""} ${t.status}"><input type="checkbox" data-tk="${t.id}" ${t.status === "done" ? "checked" : ""}>
       <div style="flex:1"><div>${esc(t.text)}</div><div class="small">${t.listId && listSel === "all" ? `<span class="tag" style="margin:0 4px 0 0">${esc(listName(t.listId))}</span>` : ""}${t.due === td ? "Today" : late ? "Overdue · " + esc(t.due) : esc(t.due)}${t.assignee !== me.uid ? " · for " + esc(who) : ""}${t.createdBy !== me.uid ? " · from " + esc(by) : ""}${t.status === "open" && t.createdBy !== t.assignee ? (t.ackAt ? ' · <span class="seen">✓ seen</span>' : ' · <span class="unseen">not seen yet</span>') : ""}</div></div>
-      ${t.status === "open" && t.assignee === me.uid && t.createdBy !== me.uid && !t.ackAt ? `<button class="mini" data-ack="${t.id}">Got it</button>` : ""}</div>`;
+      ${t.status === "open" && t.assignee === me.uid && t.createdBy !== me.uid && !t.ackAt ? `<button class="mini" data-ack="${t.id}">Got it</button>` : ""}
+      ${showPf && t.status === "open" ? `<div class="pfbox ${t.pfCheck ? "chk" : ""}">${t.pfCheck ? '<span class="small">AI:</span>' : ""}<select data-pf="${t.id}" title="Portfolio">${S.PORTFOLIOS.map(([k, l]) => `<option value="${k}" ${pfOf(t) === k ? "selected" : ""}>${l}</option>`).join("")}</select>${t.pfCheck ? `<button class="mini" data-pfok="${t.id}" title="Yes, this portfolio">✓</button>` : ""}</div>` : ""}</div>`;
   };
-  m.innerHTML = (S.isManager() ? `<div class="pad" style="padding-bottom:0"><select id="sc"><option value="mine">My to-do list</option><option value="all" ${taskScope === "all" ? "selected" : ""}>Everyone's to-do list</option></select></div>` : "") +
+  const nm = u => S.state.staff[u]?.name || "?";
+  m.innerHTML = (seeable.length ? `<div class="pad" style="padding-bottom:0"><select id="sc"><option value="mine">My to-do list</option>${seeable.map(u => `<option value="${u}" ${taskScope === u ? "selected" : ""}>${esc(nm(u))}'s to-dos</option>`).join("")}<option value="all" ${taskScope === "all" ? "selected" : ""}>Everyone I can see</option></select></div>` : "") +
+    (showPf ? `<div class="chips pfc"><button data-pfs="all" class="${pfSel === "all" ? "on" : ""}">All</button>${S.PORTFOLIOS.map(([k, l]) => `<button data-pfs="${k}" class="${pfSel === k ? "on" : ""}">${k === "personal" ? "🔒 " : ""}${l}</button>`).join("")}${toCheck ? `<button data-pfs="check" class="${pfSel === "check" ? "on" : ""} chk">To check (${toCheck})</button>` : ""}</div>` : "") +
     `<div class="chips"><button data-ls="all" class="${listSel === "all" ? "on" : ""}">All</button>${lists.map(l => `<button data-ls="${l.id}" class="${listSel === l.id ? "on" : ""}">${esc(l.name)}</button>`).join("")}<button data-ls="none" class="${listSel === "none" ? "on" : ""}">No list</button>${shipChip()}${S.canCreateGroups() ? `<button id="nl">＋ New list</button>` : ""}</div>` +
     `<div class="pad" style="padding-bottom:4px;padding-top:4px"><button class="btn sec" id="nt" style="margin-top:6px">＋ New to-do</button></div>` +
     `<div class="sect">Open (${open.length})</div>` + (openHtml() || `<div class="pad small">Nothing open. Tap a message in a chat to add it here.</div>`) +
     (done.length ? `<div class="sect">Done</div>` + done.map(row).join("") : "");
   const sc = document.getElementById("sc"); if (sc) sc.onchange = () => { taskScope = sc.value; render(); };
-  document.getElementById("nt").onclick = () => push({ name: "newTask", tab: "todo", text: "", listId: ["all", "none"].includes(listSel) ? "" : listSel });
+  m.querySelectorAll("[data-pfs]").forEach(b => b.onclick = () => { pfSel = b.dataset.pfs; render(); });
+  m.querySelectorAll("[data-pf]").forEach(sel => sel.onchange = async () => {
+    try { await S.setTaskPortfolio(tasks.find(x => x.id === sel.dataset.pf), sel.value); toast("Moved to " + S.portfolioName(sel.value)); } catch (e) { toast(friendly(e)); }
+  });
+  m.querySelectorAll("[data-pfok]").forEach(b => b.onclick = async () => {
+    const t = tasks.find(x => x.id === b.dataset.pfok);
+    try { await S.setTaskPortfolio(t, t.portfolio || "other"); } catch (e) { toast(friendly(e)); }
+  });
+  document.getElementById("nt").onclick = () => push({ name: "newTask", tab: "todo", text: "", listId: ["all", "none"].includes(listSel) ? "" : listSel, portfolio: showPf && !["all", "check"].includes(pfSel) ? pfSel : "" });
   m.querySelectorAll("[data-ls]").forEach(b => b.onclick = () => { listSel = b.dataset.ls; render(); });
   const nl = document.getElementById("nl");
   if (nl) nl.onclick = async () => {
@@ -669,6 +692,7 @@ function drawNewTask() {
   h(`<header><button id="bk">←</button><h1>New to-do</h1></header><main class="pad">
     <label>What needs to be done</label><textarea id="tt" rows="3" style="width:100%;font:inherit;padding:10px;border:1px solid #ccc;border-radius:8px">${esc(view.text || "")}</textarea>
     <label>For</label><select id="ta">${people.map(p => `<option value="${p.uid}" ${p.uid === other ? "selected" : ""}>${esc(p.uid === me.uid ? "Me (" + p.name + ")" : p.name)}</option>`).join("")}</select>
+    ${S.isOwner() ? `<label>Portfolio</label><select id="tp"><option value="">Auto (from the business)</option>${S.PORTFOLIOS.map(([k, l]) => `<option value="${k}" ${view.portfolio === k ? "selected" : ""}>${l}${k === "personal" ? " – only you see it (your own to-dos)" : ""}</option>`).join("")}</select>` : ""}
     <label>List</label><select id="tl"><option value="">No list</option>${lists.map(l => `<option value="${l.id}" ${view.listId === l.id ? "selected" : ""}>${esc(l.name)}</option>`).join("")}</select>
     <label>By when</label><input id="td" type="date" value="${esc(view.due || S.today())}" style="width:100%;padding:10px;font:inherit;border:1px solid #ccc;border-radius:8px">
     <button class="btn" id="go">Add to to-do list</button><div class="err" id="e"></div>
@@ -676,10 +700,58 @@ function drawNewTask() {
   document.getElementById("bk").onclick = () => history.back();
   document.getElementById("go").onclick = async ev => {
     ev.target.disabled = true;
-    try { await S.createTask({ chat, msgId: view.msgId, text: document.getElementById("tt").value, assignee: document.getElementById("ta").value, due: document.getElementById("td").value, listId: document.getElementById("tl").value }); if (view.sgId) S.dismissSuggestion({ id: view.sgId }).catch(() => {}); toast("Added to the to-do list"); history.back(); }
+    try { await S.createTask({ chat, msgId: view.msgId, text: document.getElementById("tt").value, assignee: document.getElementById("ta").value, due: document.getElementById("td").value, listId: document.getElementById("tl").value, portfolio: document.getElementById("tp")?.value || "" }); if (view.sgId) S.dismissSuggestion({ id: view.sgId }).catch(() => {}); toast("Added to the to-do list"); history.back(); }
     catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
   };
 }
+
+// ---------- who sees whose to-dos (owner only, v29) ----------
+// Rows = the person looking, columns = whose to-dos. For the owner's column you pick portfolios (never Personal);
+// for everyone else one tick = all their to-dos. Everyone always sees to-dos they are part of, whatever is ticked here.
+let visGrid = null, unsubVis = null;
+function drawVis() {
+  if (!S.isOwner()) return go({ name: "home", tab: "todo" });
+  if (!unsubVis) unsubVis = S.watchTodoVis(g => { visGrid = g; if (view.name === "vis" && !visDirty) drawVis(); });
+  const staff = Object.values(S.state.staff).filter(p => p.active).sort((a, b) => (a.role === "owner" ? -1 : b.role === "owner" ? 1 : a.name.localeCompare(b.name)));
+  const ownerUid = S.state.me.uid, viewers = staff.filter(p => p.uid !== ownerUid);
+  const OWN_PF = S.PORTFOLIOS.filter(([k]) => k !== "personal"), ALL = OWN_PF.map(([k]) => k);
+  const g = visGrid ? JSON.parse(JSON.stringify(visGrid)) : {};
+  const first = n => esc(String(n).split(" ")[0]);
+  const cell = (v, col) => {
+    if (v.uid === col.uid) return `<td class="na">–</td>`;
+    const have = (g[v.uid] || {})[col.uid] || [];
+    if (col.uid === ownerUid) return `<td class="own">${OWN_PF.map(([k, l]) => `<label title="${esc(v.name)} sees your ${l} to-dos"><input type="checkbox" data-v="${v.uid}" data-c="${col.uid}" data-p="${k}" ${have.includes(k) ? "checked" : ""}>${l.replace("dreem", "")}</label>`).join("")}</td>`;
+    return `<td><input type="checkbox" data-v="${v.uid}" data-c="${col.uid}" ${have.length ? "checked" : ""} title="${esc(v.name)} sees ${esc(col.name)}'s to-dos"></td>`;
+  };
+  h(`<header><button id="bk">←</button><h1>Who sees whose to-dos</h1></header><main>
+    <div class="pad small">Tick what each person (row) may see. Everyone always sees to-dos they are part of – ones they made, ones that are theirs and ones they are named on. Your 🔒 Personal to-dos are never shown to anyone.</div>
+    <div class="visw"><table class="vis"><thead><tr><th>Can see →</th>${staff.map(c => `<th>${c.uid === ownerUid ? "You" : first(c.name)}</th>`).join("")}<th></th></tr></thead>
+    <tbody>${viewers.map(v => `<tr><th>${esc(v.name)}${v.role === "manager" ? '<div class="small">manager</div>' : ""}</th>${staff.map(c => cell(v, c)).join("")}
+      <td class="qk"><button class="mini" data-all="${v.uid}" title="Everyone except you">All staff</button><button class="mini" data-none="${v.uid}">None</button></td></tr>`).join("")}</tbody></table></div>
+    <div class="pad"><button class="btn" id="vs">Save</button><div class="small" id="vmsg"></div></div></main>`);
+  document.getElementById("bk").onclick = () => { visDirty = false; history.back(); };
+  const box = document.querySelector(".vis");
+  box.addEventListener("change", () => { visDirty = true; document.getElementById("vmsg").textContent = "Not saved yet"; });
+  box.querySelectorAll("[data-all]").forEach(b => b.onclick = () => { box.querySelectorAll(`input[data-v="${b.dataset.all}"]:not([data-p])`).forEach(i => i.checked = true); visDirty = true; });
+  box.querySelectorAll("[data-none]").forEach(b => b.onclick = () => { box.querySelectorAll(`input[data-v="${b.dataset.none}"]`).forEach(i => i.checked = false); visDirty = true; });
+  document.getElementById("vs").onclick = async ev => {
+    ev.target.disabled = true;
+    try {
+      for (const v of viewers) {
+        const see = {};
+        box.querySelectorAll(`input[data-v="${v.uid}"]:checked`).forEach(i => {
+          const c = i.dataset.c;
+          see[c] = i.dataset.p ? [...(see[c] || []), i.dataset.p] : ALL.slice();
+        });
+        const before = JSON.stringify(Object.keys((visGrid || {})[v.uid] || {}).sort().map(k => [k, ((visGrid[v.uid][k]) || []).slice().sort()]));
+        const after = JSON.stringify(Object.keys(see).sort().map(k => [k, see[k].slice().sort()]));
+        if (before !== after) await S.setTodoVis(v.uid, see);
+      }
+      visDirty = false; toast("Saved – it applies straight away"); drawVis();
+    } catch (e) { toast(friendly(e)); ev.target.disabled = false; }
+  };
+}
+let visDirty = false;
 
 // ---------- buy list ----------
 function drawBuy(m) {
