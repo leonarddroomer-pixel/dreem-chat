@@ -13,6 +13,8 @@ export const VAPID_KEY = "BGRCnMdHha7YLZ8CFWa7SSHP9lHL0VPfYGsl7ofcktnPxrpXDR_uRE
 export const API_URL = "https://api-996759068285.africa-south1.run.app";
 export const STAFF_EMAIL_DOMAIN = "staff.dreem-chat.app";
 export const SDK = "https://www.gstatic.com/firebasejs/11.0.2";
+// Account (customer) this app build signs in to. Later: chosen by business code or link at sign-in.
+export const ORG_ID = "dreem";
 export const DEFAULT_COMPANIES = [
   { id: "dreemfruit", name: "dreemFRUIT" },
   { id: "dreemfire", name: "dreemFIRE" }
