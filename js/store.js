@@ -1,6 +1,6 @@
 // App logic for dreem Team Chat: auth, staff, chats, messages.
 // No DOM code here, so the same module can be reused in a native (Capacitor) build.
-import { firebaseConfig, STAFF_EMAIL_DOMAIN, DEFAULT_COMPANIES, VAPID_KEY, API_URL } from "./config.js";
+import { firebaseConfig, STAFF_EMAIL_DOMAIN, DEFAULT_COMPANIES, VAPID_KEY, API_URL, ORG_ID } from "./config.js";
 import { initializeApp, deleteApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
 import {
   getAuth, connectAuthEmulator, signInWithEmailAndPassword, createUserWithEmailAndPassword,
@@ -29,7 +29,12 @@ const listeners = new Set();
 export function onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 function emit(what) { listeners.forEach(fn => fn(what)); }
 
-export const emailFor = staffId => `${String(staffId).trim().toLowerCase()}@${STAFF_EMAIL_DOMAIN}`;
+// Sign-in email per staff member. Staff IDs only have to be unique inside one account, so other accounts
+// get the account ID in front; dreem keeps the original form so existing sign-ins keep working.
+export const emailFor = staffId => {
+  const id = String(staffId).trim().toLowerCase();
+  return `${ORG_ID === "dreem" ? id : ORG_ID + "--" + id}@${STAFF_EMAIL_DOMAIN}`;
+};
 const cleanId = s => String(s || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
 export const isOwner = () => state.me?.role === "owner";
 // Managers (and the owner) can see everyone's to-do list.
@@ -38,12 +43,12 @@ export const canCreateGroups = () => isOwner() || !!state.me?.canCreateGroups;
 
 // ---------- setup and sign-in ----------
 export async function isSetUp() {
-  const s = await getDoc(doc(db, "meta", "setup"));
+  const s = await getDoc(doc(db, "orgs", ORG_ID, "meta", "setup"));
   return s.exists();
 }
 
 export async function loginNames() {
-  const snap = await getDocs(collection(db, "loginNames"));
+  const snap = await getDocs(collection(db, "orgs", ORG_ID, "loginNames"));
   return snap.docs.map(d => ({ staffId: d.id, ...d.data() }))
     .filter(x => x.active !== false).sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -54,13 +59,13 @@ export async function setupOwner({ name, staffId, pin }) {
   const cred = await createUserWithEmailAndPassword(auth, emailFor(staffId), pin);
   const uid = cred.user.uid;
   const b = writeBatch(db);
-  b.set(doc(db, "meta", "setup"), { ownerUid: uid, at: serverTimestamp() });
-  DEFAULT_COMPANIES.forEach(c => b.set(doc(db, "companies", c.id), { name: c.name, addons: {}, createdAt: serverTimestamp() }));
-  b.set(doc(db, "staff", uid), {
+  b.set(doc(db, "orgs", ORG_ID, "meta", "setup"), { ownerUid: uid, at: serverTimestamp() });
+  DEFAULT_COMPANIES.forEach(c => b.set(doc(db, "orgs", ORG_ID, "companies", c.id), { name: c.name, addons: {}, createdAt: serverTimestamp() }));
+  b.set(doc(db, "orgs", ORG_ID, "staff", uid), {
     name, staffId, role: "owner", canCreateGroups: true, active: true,
     companyIds: DEFAULT_COMPANIES.map(c => c.id), siteId: null, createdAt: serverTimestamp()
   });
-  b.set(doc(db, "loginNames", staffId), { name, active: true });
+  b.set(doc(db, "orgs", ORG_ID, "loginNames", staffId), { name, active: true });
   await b.commit();
 }
 
@@ -79,7 +84,7 @@ export function watchAuth(cb) {
     state.user = user; state.me = null; state.chats = []; state.staff = {};
     if (!user) return cb(null);
     let meSnap;
-    try { meSnap = await getDoc(doc(db, "staff", user.uid)); } catch (e) { return cb({ error: e }); }
+    try { meSnap = await getDoc(doc(db, "orgs", ORG_ID, "staff", user.uid)); } catch (e) { return cb({ error: e }); }
     if (!meSnap.exists() || meSnap.data().active === false) { await signOut(auth); return cb({ error: new Error("This account is not active.") }); }
     state.me = { uid: user.uid, ...meSnap.data() };
     startAll();
@@ -91,12 +96,12 @@ function stopAll() { while (subs.length) { try { subs.pop()(); } catch (e) {} } 
 
 function startAll() {
   const uid = state.user.uid;
-  subs.push(onSnapshot(doc(db, "staff", uid), s => { if (s.exists()) { state.me = { uid, ...s.data() }; emit("me"); } }));
-  subs.push(onSnapshot(collection(db, "staff"), snap => {
+  subs.push(onSnapshot(doc(db, "orgs", ORG_ID, "staff", uid), s => { if (s.exists()) { state.me = { uid, ...s.data() }; emit("me"); } }));
+  subs.push(onSnapshot(collection(db, "orgs", ORG_ID, "staff"), snap => {
     state.staff = {}; snap.forEach(d => state.staff[d.id] = { uid: d.id, ...d.data() }); emit("staff");
   }));
-  subs.push(onSnapshot(doc(db, "prefs", uid), s => { state.prefs = s.exists() ? s.data() : { lastRead: {} }; state.prefs.lastRead ||= {}; emit("prefs"); }));
-  const q = isOwner() ? query(collection(db, "chats")) : query(collection(db, "chats"), where("members", "array-contains", uid));
+  subs.push(onSnapshot(doc(db, "orgs", ORG_ID, "prefs", uid), s => { state.prefs = s.exists() ? s.data() : { lastRead: {} }; state.prefs.lastRead ||= {}; emit("prefs"); }));
+  const q = isOwner() ? query(collection(db, "orgs", ORG_ID, "chats")) : query(collection(db, "orgs", ORG_ID, "chats"), where("members", "array-contains", uid));
   subs.push(onSnapshot(q, TSsnap => {
     const prev = new Map(state.chats.map(c => [c.id, c.lastAt]));
     state.chats = TSsnap.docs.map(d => ({ id: d.id, ...d.data(TS) }))
@@ -125,8 +130,8 @@ export async function markRead(chatId) {
   const c = state.chats.find(x => x.id === chatId);
   // Skip the write if nothing new arrived since we last marked this chat read.
   if (c && (c.readBy?.[uid] || 0) >= tsMs(c.lastAt) && (state.prefs.lastRead?.[chatId] || 0) >= tsMs(c.lastAt)) return;
-  await setDoc(doc(db, "prefs", uid), { lastRead: { [chatId]: now } }, { merge: true });
-  if (c && c.members.includes(uid)) await updateDoc(doc(db, "chats", chatId), { ["readBy." + uid]: now });
+  await setDoc(doc(db, "orgs", ORG_ID, "prefs", uid), { lastRead: { [chatId]: now } }, { merge: true });
+  if (c && c.members.includes(uid)) await updateDoc(doc(db, "orgs", ORG_ID, "chats", chatId), { ["readBy." + uid]: now });
 }
 // Read status of one of my messages: "sent" (on server), "read" (every other member has opened the chat since).
 export function readState(chat, msg) {
@@ -140,7 +145,7 @@ export function readState(chat, msg) {
 export async function openDirect(otherUid) {
   const uid = state.user.uid;
   const id = "dm_" + [uid, otherUid].sort().join("_");
-  const ref = doc(db, "chats", id);
+  const ref = doc(db, "orgs", ORG_ID, "chats", id);
   const existing = state.chats.find(c => c.id === id);
   if (!existing) {
     const other = state.staff[otherUid];
@@ -158,7 +163,7 @@ export async function createGroup({ name, companyId, memberUids, adminUids }) {
   const uid = state.user.uid;
   const members = [...new Set([uid, ...memberUids])];
   const admins = [...new Set([uid, ...(adminUids || [])])].filter(a => members.includes(a));
-  const ref = doc(collection(db, "chats"));
+  const ref = doc(collection(db, "orgs", ORG_ID, "chats"));
   await setDoc(ref, {
     type: "group", name: name.trim(), members, admins, companyId, siteId: null,
     createdBy: uid, createdAt: serverTimestamp(), lastAt: null, lastText: "", lastFrom: null
@@ -167,25 +172,25 @@ export async function createGroup({ name, companyId, memberUids, adminUids }) {
 }
 // Owner archives a group: it disappears from everyone's chat list and nobody can post in it,
 // but all messages, photos and to-do history are kept (the owner can still open it and restore it).
-export const archiveGroup = (chatId, on) => updateDoc(doc(db, "chats", chatId),
+export const archiveGroup = (chatId, on) => updateDoc(doc(db, "orgs", ORG_ID, "chats", chatId),
   { archived: !!on, archivedAt: on ? serverTimestamp() : null, archivedBy: state.user.uid });
-export const renameGroup = (id, name) => updateDoc(doc(db, "chats", id), { name: name.trim() });
-export const addMember = (id, u) => updateDoc(doc(db, "chats", id), { members: arrayUnion(u) });
-export const removeMember = (id, u) => updateDoc(doc(db, "chats", id), { members: arrayRemove(u), admins: arrayRemove(u) });
-export const makeAdmin = (id, u) => updateDoc(doc(db, "chats", id), { admins: arrayUnion(u) });
-export const removeAdmin = (id, u) => updateDoc(doc(db, "chats", id), { admins: arrayRemove(u) });
+export const renameGroup = (id, name) => updateDoc(doc(db, "orgs", ORG_ID, "chats", id), { name: name.trim() });
+export const addMember = (id, u) => updateDoc(doc(db, "orgs", ORG_ID, "chats", id), { members: arrayUnion(u) });
+export const removeMember = (id, u) => updateDoc(doc(db, "orgs", ORG_ID, "chats", id), { members: arrayRemove(u), admins: arrayRemove(u) });
+export const makeAdmin = (id, u) => updateDoc(doc(db, "orgs", ORG_ID, "chats", id), { admins: arrayUnion(u) });
+export const removeAdmin = (id, u) => updateDoc(doc(db, "orgs", ORG_ID, "chats", id), { admins: arrayRemove(u) });
 
 // ---------- messages ----------
 const PAGE = 40;
 export function watchMessages(chatId, cb) {
-  const q = query(collection(db, "chats", chatId, "messages"), orderBy("at", "desc"), limit(PAGE));
+  const q = query(collection(db, "orgs", ORG_ID, "chats", chatId, "messages"), orderBy("at", "desc"), limit(PAGE));
   return onSnapshot(q, { includeMetadataChanges: true }, snap => {
     cb(snap.docs.map(d => ({ id: d.id, pending: d.metadata.hasPendingWrites, ...d.data(TS) })).reverse(), snap.size === PAGE ? snap.docs[snap.docs.length - 1] : null);
   });
 }
 export async function olderMessages(chatId, cursor) {
   if (!cursor) return { list: [], cursor: null };
-  const q = query(collection(db, "chats", chatId, "messages"), orderBy("at", "desc"), startAfter(cursor), limit(PAGE));
+  const q = query(collection(db, "orgs", ORG_ID, "chats", chatId, "messages"), orderBy("at", "desc"), startAfter(cursor), limit(PAGE));
   const snap = await getDocs(q);
   return { list: snap.docs.map(d => ({ id: d.id, ...d.data(TS) })).reverse(), cursor: snap.size === PAGE ? snap.docs[snap.docs.length - 1] : null };
 }
@@ -204,12 +209,12 @@ export function sendText(chat, text, reply = null) {
   if (!text) return;
   const uid = state.user.uid;
   const b = writeBatch(db);
-  const ref = doc(collection(db, "chats", chat.id, "messages"));
+  const ref = doc(collection(db, "orgs", ORG_ID, "chats", chat.id, "messages"));
   b.set(ref, {
     from: uid, text: text.slice(0, 4000), type: "text", at: serverTimestamp(),
     companyId: chat.companyId || null, siteId: chat.siteId || null, ...(reply ? { reply: replyRef(reply) } : {})
   });
-  b.update(doc(db, "chats", chat.id), { lastText: text.slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
+  b.update(doc(db, "orgs", ORG_ID, "chats", chat.id), { lastText: text.slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
   // Not awaited: Firestore shows it at once and sends when there is signal; then the server pushes it.
   b.commit().then(() => { emit({ type: "sent" }); notifyServer(chat.id, ref.id); }).catch(e => emit({ type: "error", error: e }));
 }
@@ -219,26 +224,26 @@ export function sendVoice(chat, dataUrl, seconds, reply = null) {
   if (!dataUrl || dataUrl.length > MAX_VOICE_CHARS) throw new Error("Voice note is too long. Keep it under 3 minutes.");
   const uid = state.user.uid;
   const b = writeBatch(db);
-  const ref = doc(collection(db, "chats", chat.id, "messages"));
+  const ref = doc(collection(db, "orgs", ORG_ID, "chats", chat.id, "messages"));
   b.set(ref, {
     from: uid, type: "voice", audio: dataUrl, seconds: Math.round(seconds), text: "", at: serverTimestamp(),
     companyId: chat.companyId || null, siteId: chat.siteId || null, ...(reply ? { reply: replyRef(reply) } : {})
   });
-  b.update(doc(db, "chats", chat.id), { lastText: "🎤 Voice note (" + fmtSecs(seconds) + ")", lastAt: serverTimestamp(), lastFrom: uid });
+  b.update(doc(db, "orgs", ORG_ID, "chats", chat.id), { lastText: "🎤 Voice note (" + fmtSecs(seconds) + ")", lastAt: serverTimestamp(), lastFrom: uid });
   b.commit().then(() => { emit({ type: "sent" }); notifyServer(chat.id, ref.id); }).catch(e => emit({ type: "error", error: e }));
 }
 // Forward a copy of a message into another chat (photos/files keep the same stored copy).
 export function forwardMessage(chat, m) {
   const uid = state.user.uid;
   const b = writeBatch(db);
-  const ref = doc(collection(db, "chats", chat.id, "messages"));
+  const ref = doc(collection(db, "orgs", ORG_ID, "chats", chat.id, "messages"));
   const base = { from: uid, fwd: true, at: serverTimestamp(), companyId: chat.companyId || null, siteId: chat.siteId || null };
   let d;
   if (m.type === "voice") d = { type: "voice", audio: m.audio, seconds: m.seconds || 0, text: "", ...(m.transcript ? { transcript: m.transcript } : {}) };
   else if (m.type === "image" || m.type === "file") d = { type: m.type, url: m.url, name: m.name || "file", size: m.size || 0, w: m.w || 0, h: m.h || 0, mime: m.mime || "", text: m.text || "" };
   else d = { type: "text", text: (m.text || "").slice(0, 4000) };
   b.set(ref, { ...base, ...d });
-  b.update(doc(db, "chats", chat.id), { lastText: ("↪ " + msgSnippet(m)).slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
+  b.update(doc(db, "orgs", ORG_ID, "chats", chat.id), { lastText: ("↪ " + msgSnippet(m)).slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
   b.commit().then(() => { emit({ type: "sent" }); notifyServer(chat.id, ref.id); }).catch(e => emit({ type: "error", error: e }));
 }
 export const fmtSecs = s => Math.floor(s / 60) + ":" + String(Math.round(s % 60)).padStart(2, "0");
@@ -258,27 +263,27 @@ export async function addStaff({ name, staffId, pin, companyIds, role, canCreate
     uid = cred.user.uid;
   } finally { await deleteApp(tmp).catch(() => {}); }
   const b = writeBatch(db);
-  b.set(doc(db, "staff", uid), {
+  b.set(doc(db, "orgs", ORG_ID, "staff", uid), {
     name: name.trim(), staffId, role: role || "member", canCreateGroups: !!canCreateGroups,
     active: true, companyIds, siteId: null, createdAt: serverTimestamp()
   });
-  b.set(doc(db, "loginNames", staffId), { name: name.trim(), active: true });
+  b.set(doc(db, "orgs", ORG_ID, "loginNames", staffId), { name: name.trim(), active: true });
   await b.commit();
   return uid;
 }
 export async function updateStaff(uid, patch) {
   const b = writeBatch(db);
-  b.update(doc(db, "staff", uid), patch);
+  b.update(doc(db, "orgs", ORG_ID, "staff", uid), patch);
   // Location Policy: a deactivated person's last position is deleted.
-  if (patch.active === false) b.delete(doc(db, "locations", uid));
+  if (patch.active === false) b.delete(doc(db, "orgs", ORG_ID, "locations", uid));
   const s = state.staff[uid];
   if (s && ("active" in patch || "name" in patch)) {
-    b.set(doc(db, "loginNames", s.staffId), { name: patch.name ?? s.name, active: patch.active ?? s.active }, { merge: true });
+    b.set(doc(db, "orgs", ORG_ID, "loginNames", s.staffId), { name: patch.name ?? s.name, active: patch.active ?? s.active }, { merge: true });
   }
   await b.commit();
 }
 export async function companies() {
-  const snap = await getDocs(collection(db, "companies"));
+  const snap = await getDocs(collection(db, "orgs", ORG_ID, "companies"));
   return snap.docs.map(d => ({ id: d.id, ...d.data() }));
 }
 
@@ -287,25 +292,25 @@ export async function companies() {
 export const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD, local time
 export function watchTasks(cb) {
   const uid = state.user.uid;
-  const q = isManager() ? query(collection(db, "tasks")) : query(collection(db, "tasks"), where("people", "array-contains", uid));
+  const q = isManager() ? query(collection(db, "orgs", ORG_ID, "tasks")) : query(collection(db, "orgs", ORG_ID, "tasks"), where("people", "array-contains", uid));
   return onSnapshot(q, snap => cb(snap.docs.map(d => ({ id: d.id, ...d.data(TS) }))));
 }
 // Named to-do lists (e.g. Orchard, Packhouse, Workshop, dreemFIRE office). Tasks can belong to one list.
 export function watchLists(cb) {
-  return onSnapshot(collection(db, "lists"), snap => cb(snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => a.name.localeCompare(b.name))));
+  return onSnapshot(collection(db, "orgs", ORG_ID, "lists"), snap => cb(snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => a.name.localeCompare(b.name))));
 }
 export async function createList(name, companyId) {
   name = String(name || "").trim(); if (!name) throw new Error("Give the list a name.");
-  const ref = doc(collection(db, "lists"));
+  const ref = doc(collection(db, "orgs", ORG_ID, "lists"));
   await setDoc(ref, { name: name.slice(0, 60), companyId: companyId || null, siteId: null, createdBy: state.user.uid, createdAt: serverTimestamp() });
   return ref.id;
 }
-export const setTaskList = (task, listId) => updateDoc(doc(db, "tasks", task.id), { listId: listId || null });
+export const setTaskList = (task, listId) => updateDoc(doc(db, "orgs", ORG_ID, "tasks", task.id), { listId: listId || null });
 export async function createTask({ chat, msgId, text, assignee, due, listId }) {
   const uid = state.user.uid;
   text = text.trim(); if (!text) throw new Error("Write what needs to be done.");
   const b = writeBatch(db);
-  const ref = doc(collection(db, "tasks"));
+  const ref = doc(collection(db, "orgs", ORG_ID, "tasks"));
   b.set(ref, {
     text: text.slice(0, 500), assignee, createdBy: uid, people: [...new Set([uid, assignee])],
     due: due || today(), status: "open", chatId: chat?.id || null, msgId: msgId || null, listId: listId || null,
@@ -316,9 +321,9 @@ export async function createTask({ chat, msgId, text, assignee, due, listId }) {
   if (chat) {
     const who = assignee === uid ? "me" : (state.staff[assignee]?.name || "");
     const line = `📌 To-do for ${who}: ${text}` + (due && due !== today() ? ` (by ${due})` : " (today)");
-    mref = doc(collection(db, "chats", chat.id, "messages"));
+    mref = doc(collection(db, "orgs", ORG_ID, "chats", chat.id, "messages"));
     b.set(mref, { from: uid, type: "text", text: line.slice(0, 4000), at: serverTimestamp(), companyId: chat.companyId || null, siteId: null, taskId: ref.id });
-    b.update(doc(db, "chats", chat.id), { lastText: line.slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
+    b.update(doc(db, "orgs", ORG_ID, "chats", chat.id), { lastText: line.slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
   }
   await b.commit();
   // Tell the person: through the chat (push to its members), or directly if the to-do was made outside a chat.
@@ -328,16 +333,16 @@ export async function createTask({ chat, msgId, text, assignee, due, listId }) {
   return ref.id;
 }
 // The person it is for taps "Got it" so the sender knows it has been seen.
-export const ackTask = task => updateDoc(doc(db, "tasks", task.id), { ackAt: serverTimestamp(), ackBy: state.user.uid });
+export const ackTask = task => updateDoc(doc(db, "orgs", ORG_ID, "tasks", task.id), { ackAt: serverTimestamp(), ackBy: state.user.uid });
 export async function setTaskDone(task, done) {
   const uid = state.user.uid;
   const b = writeBatch(db);
-  b.update(doc(db, "tasks", task.id), { status: done ? "done" : "open", doneAt: done ? serverTimestamp() : null, doneBy: done ? uid : null });
+  b.update(doc(db, "orgs", ORG_ID, "tasks", task.id), { status: done ? "done" : "open", doneAt: done ? serverTimestamp() : null, doneBy: done ? uid : null });
   const chat = task.chatId && state.chats.find(c => c.id === task.chatId);
   if (done && chat && (chat.members.includes(uid) || isOwner())) {
     const line = `✅ ${state.me.name} finished: ${task.text}`;
-    b.set(doc(collection(db, "chats", chat.id, "messages")), { from: uid, type: "text", text: line.slice(0, 4000), at: serverTimestamp(), companyId: chat.companyId || null, siteId: null, taskId: task.id });
-    b.update(doc(db, "chats", chat.id), { lastText: line.slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
+    b.set(doc(collection(db, "orgs", ORG_ID, "chats", chat.id, "messages")), { from: uid, type: "text", text: line.slice(0, 4000), at: serverTimestamp(), companyId: chat.companyId || null, siteId: null, taskId: task.id });
+    b.update(doc(db, "orgs", ORG_ID, "chats", chat.id), { lastText: line.slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
   }
   await b.commit();
 }
@@ -349,8 +354,8 @@ export function watchBuy(cb) {
   let open = [], done = [];
   const out = () => cb(open.concat(done.filter(x => x.status !== "open")));
   const map = s => s.docs.map(d => ({ id: d.id, ...d.data(TS) }));
-  const u1 = onSnapshot(query(collection(db, "buy"), where("status", "==", "open")), s => { open = map(s); out(); });
-  const u2 = onSnapshot(query(collection(db, "buy"), where("doneAt", ">=", new Date(Date.now() - 14 * 864e5))), s => { done = map(s); out(); });
+  const u1 = onSnapshot(query(collection(db, "orgs", ORG_ID, "buy"), where("status", "==", "open")), s => { open = map(s); out(); });
+  const u2 = onSnapshot(query(collection(db, "orgs", ORG_ID, "buy"), where("doneAt", ">=", new Date(Date.now() - 14 * 864e5))), s => { done = map(s); out(); });
   return () => { u1(); u2(); };
 }
 // ---------- dreemFIRE orders to ship (v23) ----------
@@ -359,17 +364,17 @@ export function watchBuy(cb) {
 // i.e. shipped in Qoblex). meta/shipList.viewers = who sees the list (plus owner and managers).
 export function watchShip(cb) {
   let unsubList = null;
-  const unsubMeta = onSnapshot(doc(db, "meta", "shipList"), m => {
+  const unsubMeta = onSnapshot(doc(db, "orgs", ORG_ID, "meta", "shipList"), m => {
     const can = isManager() || (m.exists() && (m.data().viewers || []).includes(state.user?.uid));
     if (!can) { if (unsubList) { unsubList(); unsubList = null; } return cb(null); }
     if (unsubList) return;
-    unsubList = onSnapshot(query(collection(db, "ship"), where("status", "in", ["open", "packed"])),
+    unsubList = onSnapshot(query(collection(db, "orgs", ORG_ID, "ship"), where("status", "in", ["open", "packed"])),
       s => cb(s.docs.map(d => ({ id: d.id, ...d.data(TS) }))), () => cb(null));
   }, () => cb(null));
   return () => { unsubMeta(); if (unsubList) unsubList(); };
 }
 export function setShipPacked(item, packed) {
-  return updateDoc(doc(db, "ship", item.id), packed
+  return updateDoc(doc(db, "orgs", ORG_ID, "ship", item.id), packed
     ? { status: "packed", packedAt: serverTimestamp(), packedBy: state.user.uid, packedName: state.me?.name || "" }
     : { status: "open", packedAt: null, packedBy: null, packedName: null });
 }
@@ -377,7 +382,7 @@ export async function createBuy({ chat, msgId, what, qty, forr, urgent, notes, b
   const uid = state.user.uid;
   what = String(what || "").trim(); if (!what) throw new Error("Write what must be bought.");
   qty = String(qty || "").trim();
-  const b = writeBatch(db), ref = doc(collection(db, "buy"));
+  const b = writeBatch(db), ref = doc(collection(db, "orgs", ORG_ID, "buy"));
   b.set(ref, {
     what: what.slice(0, 200), qty: qty.slice(0, 60), forr: forr || "", urgent: !!urgent, notes: String(notes || "").trim().slice(0, 500),
     by: uid, byName: state.me.name, buyer: buyer || null, status: "open", chatId: chat?.id || null, msgId: msgId || null,
@@ -386,9 +391,9 @@ export async function createBuy({ chat, msgId, what, qty, forr, urgent, notes, b
   let mref = null;
   if (chat) {
     const line = `🛒 To buy: ${what}` + (qty ? ` · ${qty}` : "") + (urgent ? " (urgent)" : "") + (buyer ? ` – for ${buyer === uid ? "me" : state.staff[buyer]?.name || ""} to buy` : "");
-    mref = doc(collection(db, "chats", chat.id, "messages"));
+    mref = doc(collection(db, "orgs", ORG_ID, "chats", chat.id, "messages"));
     b.set(mref, { from: uid, type: "text", text: line.slice(0, 4000), at: serverTimestamp(), companyId: chat.companyId || null, siteId: null, buyId: ref.id });
-    b.update(doc(db, "chats", chat.id), { lastText: line.slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
+    b.update(doc(db, "orgs", ORG_ID, "chats", chat.id), { lastText: line.slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
   }
   await b.commit();
   if (chat) notifyServer(chat.id, mref.id);
@@ -398,12 +403,12 @@ export async function createBuy({ chat, msgId, what, qty, forr, urgent, notes, b
 // op: "bought" or "no" (not needed any more). Posts back into the chat it came from and tells the person who asked.
 export async function setBuyDone(item, op) {
   const uid = state.user.uid, b = writeBatch(db);
-  b.update(doc(db, "buy", item.id), { status: op === "bought" ? "bought" : "no", doneAt: serverTimestamp(), doneBy: uid, doneName: state.me.name });
+  b.update(doc(db, "orgs", ORG_ID, "buy", item.id), { status: op === "bought" ? "bought" : "no", doneAt: serverTimestamp(), doneBy: uid, doneName: state.me.name });
   const chat = item.chatId && state.chats.find(c => c.id === item.chatId);
   if (chat && !chat.archived && (chat.members.includes(uid) || isOwner())) {
     const line = op === "bought" ? `🛒✅ ${state.me.name} bought: ${item.what}` : `🛒 Not needed any more: ${item.what} (${state.me.name})`;
-    b.set(doc(collection(db, "chats", chat.id, "messages")), { from: uid, type: "text", text: line.slice(0, 4000), at: serverTimestamp(), companyId: chat.companyId || null, siteId: null, buyId: item.id });
-    b.update(doc(db, "chats", chat.id), { lastText: line.slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
+    b.set(doc(collection(db, "orgs", ORG_ID, "chats", chat.id, "messages")), { from: uid, type: "text", text: line.slice(0, 4000), at: serverTimestamp(), companyId: chat.companyId || null, siteId: null, buyId: item.id });
+    b.update(doc(db, "orgs", ORG_ID, "chats", chat.id), { lastText: line.slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
   }
   await b.commit();
   if (item.by !== uid) callApi("buyPush", { buyId: item.id }).catch(() => {});
@@ -413,7 +418,7 @@ export async function setBuyDone(item, op) {
 // Private to each person (nobody else, not even the owner, can read them). A note can have a reminder time;
 // the server pushes it within ~5 minutes of that time (Cloud Scheduler job "dreem-chat-note-reminders").
 export function watchNotes(cb) {
-  const q = query(collection(db, "notes"), where("owner", "==", state.user.uid));
+  const q = query(collection(db, "orgs", ORG_ID, "notes"), where("owner", "==", state.user.uid));
   return onSnapshot(q, snap => cb(snap.docs.map(d => ({ id: d.id, ...d.data(TS) }))));
 }
 // keep: a reminder that already went off and was not changed (stays as "reminded", not sent again).
@@ -422,16 +427,16 @@ export async function saveNote(id, { text, remindAt, keep }) {
   const r = keep ? new Date(keep) : remindAt ? new Date(remindAt) : null;
   const data = { text: text.slice(0, 10000), remindAt: r, pending: !keep && !!r && r.getTime() > Date.now() - 60000, updatedAt: serverTimestamp() };
   if (!keep) data.remindedAt = null;
-  if (id) await updateDoc(doc(db, "notes", id), data);
-  else await setDoc(doc(collection(db, "notes")), { ...data, owner: state.user.uid, createdAt: serverTimestamp() });
+  if (id) await updateDoc(doc(db, "orgs", ORG_ID, "notes", id), data);
+  else await setDoc(doc(collection(db, "orgs", ORG_ID, "notes")), { ...data, owner: state.user.uid, createdAt: serverTimestamp() });
 }
-export const deleteNote = id => deleteDoc(doc(db, "notes", id));
+export const deleteNote = id => deleteDoc(doc(db, "orgs", ORG_ID, "notes", id));
 
 // ---------- server (push notifications, AI to-do suggestions, PIN reset) ----------
 export async function callApi(action, data = {}) {
   if (!state.user) throw new Error("Not signed in");
   const token = await state.user.getIdToken();
-  const r = await fetch(API_URL, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token }, body: JSON.stringify({ action, ...data }) });
+  const r = await fetch(API_URL, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token }, body: JSON.stringify({ action, orgId: ORG_ID, ...data }) });
   const j = await r.json().catch(() => ({ ok: false, error: "Server error " + r.status }));
   if (!j.ok) throw new Error(j.error || "Server error");
   return j;
@@ -454,7 +459,7 @@ export async function enablePush() {
   const reg = await navigator.serviceWorker.ready;
   const t = await getToken(getMessaging(app), { vapidKey: VAPID_KEY, serviceWorkerRegistration: reg });
   if (!t) throw new Error("Could not get a push token.");
-  await setDoc(doc(db, "prefs", state.user.uid), { tokens: arrayUnion(t) }, { merge: true });
+  await setDoc(doc(db, "orgs", ORG_ID, "prefs", state.user.uid), { tokens: arrayUnion(t) }, { merge: true });
   localStorage.setItem("dreemPush", "1");
   return t;
 }
@@ -466,16 +471,16 @@ export function refreshPush() {
 // AI to-do suggestions: the server reads each new text message and may suggest a to-do for the sender to confirm.
 // Everyone in the chat sees the suggestion (owner sees all); anyone can add it for anyone or dismiss it.
 export function watchSuggestions(cb) {
-  const q = isOwner() ? query(collection(db, "suggestions"), where("status", "==", "open"))
-    : query(collection(db, "suggestions"), where("members", "array-contains", state.user.uid));
+  const q = isOwner() ? query(collection(db, "orgs", ORG_ID, "suggestions"), where("status", "==", "open"))
+    : query(collection(db, "orgs", ORG_ID, "suggestions"), where("members", "array-contains", state.user.uid));
   return onSnapshot(q, snap => cb(snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(s => s.status === "open")), () => cb([]));
 }
 export async function acceptSuggestion(sg, edits = {}) {
   const chat = state.chats.find(c => c.id === sg.chatId);
   await createTask({ chat, msgId: sg.msgId, text: edits.text ?? sg.text, assignee: edits.assignee || sg.assignee || state.user.uid, due: edits.due || sg.due, listId: edits.listId || null });
-  await updateDoc(doc(db, "suggestions", sg.id), { status: "added", by: state.user.uid });
+  await updateDoc(doc(db, "orgs", ORG_ID, "suggestions", sg.id), { status: "added", by: state.user.uid });
 }
-export const dismissSuggestion = sg => updateDoc(doc(db, "suggestions", sg.id), { status: "no", by: state.user.uid });
+export const dismissSuggestion = sg => updateDoc(doc(db, "orgs", ORG_ID, "suggestions", sg.id), { status: "no", by: state.user.uid });
 
 // Owner sets a new PIN for someone who forgot theirs (done on the server).
 export const resetPin = (uid, pin) => callApi("resetPin", { uid, pin: String(pin) });
@@ -491,7 +496,7 @@ export function shareLocation(force) {
     navigator.geolocation.getCurrentPosition(async pos => {
       const c = pos.coords;
       try {
-        await setDoc(doc(db, "locations", state.user.uid), {
+        await setDoc(doc(db, "orgs", ORG_ID, "locations", state.user.uid), {
           lat: Math.round(c.latitude * 1e6) / 1e6, lng: Math.round(c.longitude * 1e6) / 1e6, acc: Math.round(c.accuracy || 0),
           at: serverTimestamp(), by: force ? "request" : "auto"
         });
@@ -510,7 +515,7 @@ export function startLocationSharing() {
   clearInterval(locTimer); locTimer = setInterval(go, 15 * 60 * 1000);
 }
 export function watchLocations(cb) {
-  return onSnapshot(collection(db, "locations"), snap => cb(snap.docs.map(d => ({ uid: d.id, ...d.data(TS) }))), () => cb([]));
+  return onSnapshot(collection(db, "orgs", ORG_ID, "locations"), snap => cb(snap.docs.map(d => ({ uid: d.id, ...d.data(TS) }))), () => cb([]));
 }
 // Owner/managers: ask one person (uid) or everyone ("all") to send their location now.
 export const requestLocation = uid => callApi("locate", { uid });
@@ -538,10 +543,10 @@ export async function sendAttachment(chat, file, kind, caption = "", onProgress,
   let blob = file, w = 0, h = 0;
   if (kind === "image") ({ blob, w, h } = await shrinkPhoto(file));
   if (blob.size > MAX_FILE) throw new Error("That file is too big (max 20 MB).");
-  const ref = doc(collection(db, "chats", chat.id, "messages"));
+  const ref = doc(collection(db, "orgs", ORG_ID, "chats", chat.id, "messages"));
   const name = (kind === "image" ? "photo.jpg" : file.name || "file").replace(/[^\w.\- ]/g, "_").slice(0, 80);
   const { st, ref: sref, uploadBytesResumable, getDownloadURL } = await storage();
-  const r = sref(st, `chats/${chat.id}/${ref.id}-${name}`);
+  const r = sref(st, `orgs/${ORG_ID}/chats/${chat.id}/${ref.id}-${name}`);
   const task = uploadBytesResumable(r, blob, { contentType: kind === "image" ? "image/jpeg" : (file.type || "application/octet-stream") });
   await new Promise((res, rej) => task.on("state_changed", s => onProgress && onProgress(s.bytesTransferred / s.totalBytes), rej, res));
   const url = await getDownloadURL(r);
@@ -550,7 +555,7 @@ export async function sendAttachment(chat, file, kind, caption = "", onProgress,
   const b = writeBatch(db);
   b.set(ref, { from: uid, type: kind, url, name, size: blob.size, w, h, mime: kind === "image" ? "image/jpeg" : (file.type || ""), text: caption,
     at: serverTimestamp(), companyId: chat.companyId || null, siteId: chat.siteId || null, ...(reply ? { reply: replyRef(reply) } : {}) });
-  b.update(doc(db, "chats", chat.id), { lastText: (caption ? label + ": " + caption : label).slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
+  b.update(doc(db, "orgs", ORG_ID, "chats", chat.id), { lastText: (caption ? label + ": " + caption : label).slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
   await b.commit();
   emit({ type: "sent" });
   notifyServer(chat.id, ref.id);
