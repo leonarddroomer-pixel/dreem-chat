@@ -159,3 +159,20 @@ body.wide .pv { max-width:none; }
 body.wide button, body.wide .row { cursor:pointer; }
 .pick { height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; color:var(--mut); background:#f7f8f6; text-align:center; padding:20px; }
 .pick .pk-i { font-size:56px; } .pick b { font-size:22px; color:var(--g); }
+/* ---------- portfolios + who-sees-whose grid (v29) ---------- */
+.pfbox { display:flex; align-items:center; gap:4px; flex:none; }
+.pfbox select { font:inherit; font-size:12px; padding:3px 4px; border:1px solid #cfe0d4; border-radius:8px; background:#fff; color:var(--g); max-width:110px; }
+.pfbox.chk select { border-color:#f0b400; background:#fffbe6; }
+.chips button.chk { border-color:#f0b400; color:#8a6d00; }
+.chips button.chk.on { background:#f0b400; color:#fff; }
+.visw { overflow-x:auto; padding:0 8px 8px; }
+table.vis { border-collapse:collapse; font-size:14px; min-width:100%; }
+table.vis th, table.vis td { border-bottom:1px solid var(--line); padding:8px 6px; text-align:center; white-space:nowrap; }
+table.vis thead th { position:sticky; top:0; background:#f6f8f7; color:var(--g); font-size:13px; }
+table.vis tbody th { text-align:left; font-weight:600; position:sticky; left:0; background:#fff; }
+table.vis td.na { color:#bbb; }
+table.vis td.own { background:#f6faf7; }
+table.vis td.own label { display:inline-flex; align-items:center; gap:2px; margin:0 4px; font-size:12px; color:var(--g); cursor:pointer; }
+table.vis input { width:18px; height:18px; accent-color:var(--g2); cursor:pointer; }
+table.vis td.qk .mini { margin:0 2px; }
+table.vis .mini { border:0; border-radius:12px; padding:4px 8px; background:#e7f3ee; color:var(--g); font-weight:700; font-size:12px; cursor:pointer; }
