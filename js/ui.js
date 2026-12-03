@@ -72,6 +72,7 @@ async function boot() {
     if (what?.type === "incoming") return notifyIncoming(what.chats);
     if (what?.type === "error") return toast(friendly(what.error));
     if (what?.type === "sent") return sound("sent");
+    drawSide();
     if (view.name === "home" || (view.name === "info" && what === "chats")) render();
     if (view.name === "chat") {
       // A new chat may not be in the list yet when it opens; draw it as soon as it arrives.
@@ -84,9 +85,13 @@ async function boot() {
 function render() {
   ({ setup: drawSetup, login: drawLogin, home: drawHome, chat: drawChat, newGroup: drawNewGroup,
      info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe }[view.name] || (() => {}))();
+  drawSide();
 }
 function go(v) { if (rec && v.name !== "chat") { rec.cancel = true; rec.mr.stop(); } if (unsubMsgs && v.name !== "chat") { unsubMsgs(); unsubMsgs = null; } view = v; render(); }
-window.addEventListener("popstate", () => { if (view.name !== "home" && S.state.me) go({ name: "home", tab: view.tab || "chats" }); });
+window.addEventListener("popstate", () => {
+  if (view.name === "info" && wide()) return go({ name: "chat", id: view.id, tab: "chats" }); // PC: back from group info returns to the chat
+  if (view.name !== "home" && S.state.me) go({ name: "home", tab: view.tab || "chats" });
+});
 function push(v) { history.pushState({}, ""); go(v); }
 
 // ---------- first run: owner ----------
@@ -148,7 +153,8 @@ function drawHome() {
   const tab = view.tab || "chats", me = S.state.me;
   const unread = S.state.chats.filter(S.isUnread).length;
   document.title = unread ? `(${unread}) dreem Chat` : "dreem Chat";
-  h(`<header><h1>dreem Chat</h1><button id="upd" title="Update the app">⟳</button><button id="meBtn" title="Me">☰</button></header>
+  const wideTitle = { chats: "dreem Chat", todo: "To-do", buy: "Buy list", notes: "Notes", people: "People", admin: "Admin" }[tab];
+  h(`<header><h1>${wide() ? wideTitle : "dreem Chat"}</h1><button id="upd" title="Update the app">⟳</button><button id="meBtn" title="Me">☰</button></header>
     ${tabsBar(tab)}
     ${offlineBar()}<main id="m"></main>
     ${tab === "chats" && S.canCreateGroups() ? `<button class="fab" id="fab" title="New group">＋</button>` : ""}`);
@@ -159,18 +165,9 @@ function drawHome() {
   const m = document.getElementById("m");
   if (tab === "chats") {
     // Archived groups are hidden; the owner can open them from the "Archived groups" row at the bottom.
-    const arch = S.state.chats.filter(c => c.archived), list = S.state.chats.filter(c => !c.archived).concat(showArchived ? arch : []);
-    m.innerHTML = (list.length ? list.map(c => {
-      const un = S.isUnread(c), title = S.chatTitle(c);
-      const notMember = !c.members.includes(me.uid);
-      const last = c.lastText ? (c.lastFrom === me.uid ? "You: " : c.type === "group" ? (S.state.staff[c.lastFrom]?.name?.split(" ")[0] || "") + ": " : "") + c.lastText : (c.type === "group" ? "New group" : "New chat");
-      return `<div class="row ${un ? "unread" : ""}" data-c="${c.id}"><div class="av">${c.type === "group" ? "👥" : esc(initials(title))}</div>
-        <div class="t"><div class="n">${esc(title)}${c.archived ? '<span class="tag">archived</span>' : ""}${notMember ? '<span class="tag">owner view</span>' : ""}</div><div class="s">${esc(last)}</div></div>
-        <div class="when">${when(S.tsMs(c.lastAt))}<br>${un ? '<span class="dot"></span>' : ""}</div></div>`;
-    }).join("") : `<div class="pad small">No chats yet. Go to <b>People</b> to message someone${S.canCreateGroups() ? ", or tap ＋ to make a group" : ""}.</div>`)
-      + (S.isOwner() && arch.length ? `<div class="row arch" id="sa"><div class="av">🗄</div><div class="t"><div class="n">${showArchived ? "Hide" : "Show"} archived groups (${arch.length})</div></div></div>` : "");
-    m.querySelectorAll("[data-c]").forEach(r => r.onclick = () => push({ name: "chat", id: r.dataset.c, tab }));
-    const sa = document.getElementById("sa"); if (sa) sa.onclick = () => { showArchived = !showArchived; render(); };
+    if (wide()) { m.innerHTML = `<div class="pick"><div class="pk-i">💬</div><b>dreem Chat</b><div class="small">Choose a chat on the left, or start one from <b>People</b>.</div></div>`; return; }
+    m.innerHTML = chatListHtml("");
+    wireChatList(m, tab);
   } else if (tab === "todo") {
     drawTodo(m);
   } else if (tab === "buy") {
@@ -200,6 +197,68 @@ function drawHome() {
   }
 }
 
+// Chat list rows (phone Chats tab and PC sidebar). q filters by name.
+function chatListHtml(q) {
+  const me = S.state.me, ql = q.trim().toLowerCase();
+  const arch = S.state.chats.filter(c => c.archived);
+  let list = S.state.chats.filter(c => !c.archived).concat(showArchived ? arch : []);
+  if (ql) list = list.filter(c => S.chatTitle(c).toLowerCase().includes(ql));
+  const openId = view.name === "chat" || view.name === "info" ? view.id : null;
+  return (list.length ? list.map(c => {
+    const un = S.isUnread(c), title = S.chatTitle(c);
+    const notMember = !c.members.includes(me.uid);
+    const last = c.lastText ? (c.lastFrom === me.uid ? "You: " : c.type === "group" ? (S.state.staff[c.lastFrom]?.name?.split(" ")[0] || "") + ": " : "") + c.lastText : (c.type === "group" ? "New group" : "New chat");
+    return `<div class="row ${un ? "unread" : ""} ${c.id === openId ? "sel" : ""}" data-c="${c.id}"><div class="av">${c.type === "group" ? "👥" : esc(initials(title))}</div>
+      <div class="t"><div class="n">${esc(title)}${c.archived ? '<span class="tag">archived</span>' : ""}${notMember ? '<span class="tag">owner view</span>' : ""}</div><div class="s">${esc(last)}</div></div>
+      <div class="when">${when(S.tsMs(c.lastAt))}<br>${un ? '<span class="dot"></span>' : ""}</div></div>`;
+  }).join("") : ql ? `<div class="pad small">No chat called “${esc(q)}”.</div>` : `<div class="pad small">No chats yet. Go to <b>People</b> to message someone${S.canCreateGroups() ? ", or tap ＋ to make a group" : ""}.</div>`)
+    + (!ql && S.isOwner() && arch.length ? `<div class="row arch" data-sa="1"><div class="av">🗄</div><div class="t"><div class="n">${showArchived ? "Hide" : "Show"} archived groups (${arch.length})</div></div></div>` : "");
+}
+function wireChatList(el, tab) {
+  el.querySelectorAll("[data-c]").forEach(r => r.onclick = () => wide() ? go({ name: "chat", id: r.dataset.c, tab: "chats" }) : push({ name: "chat", id: r.dataset.c, tab }));
+  const sa = el.querySelector("[data-sa]"); if (sa) sa.onclick = () => { showArchived = !showArchived; render(); };
+}
+
+// ---------- PC / wide screen: WhatsApp Desktop style ----------
+// Left: icon strip (tabs, ⟳, ☰) + chat list with search. Right (#app): the open chat or tab. Phones never see this.
+const wideMq = window.matchMedia("(min-width: 900px)");
+const wide = () => wideMq.matches && !!S.state.me;
+wideMq.addEventListener?.("change", () => render());
+let sideQ = "";
+function drawSide() {
+  let side = document.getElementById("side");
+  if (!wide()) { if (side) side.remove(); document.body.classList.remove("wide"); return; }
+  document.body.classList.add("wide");
+  if (!side) {
+    side = document.createElement("div"); side.id = "side";
+    side.innerHTML = `<nav class="rail" id="rail"></nav><div class="clist"><div class="ch"><b>Chats</b><button id="sNew" title="New group">＋</button></div>
+      <div class="sq"><input id="sq" type="search" placeholder="Search chats" autocomplete="off"></div><div class="sl" id="sl"></div></div>`;
+    document.body.insertBefore(side, $app);
+    const sq = side.querySelector("#sq"); sq.value = sideQ;
+    sq.oninput = () => { sideQ = sq.value; drawSideList(); };
+    sq.onkeydown = e => { if (e.key === "Enter") side.querySelector("#sl [data-c]")?.click(); if (e.key === "Escape") { sq.value = sideQ = ""; drawSideList(); } };
+    side.querySelector("#sNew").onclick = () => push({ name: "newGroup", tab: "chats" });
+  }
+  side.querySelector("#sNew").hidden = !S.canCreateGroups();
+  const me = S.state.me, tab = view.name === "home" ? (view.tab || "chats") : (view.name === "chat" || view.name === "info" ? "chats" : view.tab);
+  const myOpen = tasks.filter(t => t.assignee === me.uid && t.status === "open").length;
+  const unread = S.state.chats.filter(S.isUnread).length, toBuy = buys.filter(x => x.status === "open").length;
+  const items = [["chats", "💬", "Chats", unread], ["todo", "✅", "To-do", myOpen], ["buy", "🛒", "Buy", toBuy], ["notes", "📝", "Notes", 0], ["people", "👥", "People", 0]];
+  side.querySelector("#rail").innerHTML = `<div class="logo" title="dreem Chat">d</div>` + items.map(([k, i, l, n]) =>
+    `<button data-st="${k}" class="${k === tab ? "on" : ""}" title="${l}"><span class="ri">${i}</span><span class="rl">${l}</span>${n ? `<span class="rb">${n > 99 ? "99+" : n}</span>` : ""}</button>`).join("")
+    + `<div class="sp"></div><button data-sx="upd" title="Update the app"><span class="ri">⟳</span><span class="rl">Update</span></button><button data-sx="me" title="Me / settings"><span class="ri">☰</span><span class="rl">Me</span></button>`;
+  side.querySelectorAll("[data-st]").forEach(b => b.onclick = () => go({ name: "home", tab: b.dataset.st }));
+  side.querySelector('[data-sx="upd"]').onclick = forceUpdate;
+  side.querySelector('[data-sx="me"]').onclick = () => push({ name: "me", tab });
+  document.title = unread ? `(${unread}) dreem Chat` : "dreem Chat";
+  drawSideList();
+}
+function drawSideList() {
+  const sl = document.getElementById("sl"); if (!sl) return;
+  const top = sl.scrollTop;
+  sl.innerHTML = chatListHtml(sideQ); wireChatList(sl, "chats"); sl.scrollTop = top;
+}
+
 // ---------- a chat ----------
 let cursor = null, older = [];
 function drawChat() {
@@ -218,6 +277,7 @@ function drawChat() {
   drawChatHeader();
   wireTabs();
   document.getElementById("bk").onclick = () => history.back();
+  if (wide()) { document.getElementById("bk").hidden = true; setTimeout(() => document.getElementById("tx")?.focus(), 0); }
   // Photos and files: 📎 → camera / gallery / document. Text in the message box is sent as the caption.
   const att = document.getElementById("att");
   document.getElementById("clip").onclick = () => { att.hidden = !att.hidden; };
