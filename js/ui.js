@@ -900,12 +900,14 @@ function sound(kind) {
 }
 function notifyIncoming(chats) {
   for (const c of chats) {
-    if (view.name === "chat" && view.id === c.id && !document.hidden) { sound("here"); continue; }
+    // "Away" = window hidden OR another window/app in front (on a PC a window behind Outlook still counts as visible).
+    const away = document.hidden || !document.hasFocus();
+    if (view.name === "chat" && view.id === c.id && !away) { sound("here"); continue; }
     sound("in");
     const who = S.state.staff[c.lastFrom]?.name || "";
     const title = c.type === "group" ? `${S.chatTitle(c)} – ${who}` : who;
     if (navigator.vibrate) navigator.vibrate(120);
-    if ("Notification" in window && Notification.permission === "granted" && document.hidden) {
+    if ("Notification" in window && Notification.permission === "granted" && away) {
       navigator.serviceWorker?.ready.then(r => r.showNotification(title, { body: c.lastText, tag: c.id, icon: "icon-192.png", data: { chat: c.id } }))
         .catch(() => new Notification(title, { body: c.lastText }));
     } else if (view.name !== "chat" || view.id !== c.id) toast(`${title}: ${c.lastText}`);
