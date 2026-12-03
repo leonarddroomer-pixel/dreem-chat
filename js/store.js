@@ -290,11 +290,40 @@ export async function companies() {
 // ---------- tasks (to-do list) ----------
 // A task can be made from any message. Closing it posts "done" back into the chat it came from.
 export const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD, local time
+// Portfolios (v29): the owner's to-dos are split into these. Personal is always private (only its owner sees it).
+export const PORTFOLIOS = [["fire", "dreemFIRE"], ["fruit", "dreemFRUIT"], ["personal", "Personal"], ["other", "Other"]];
+export const portfolioName = p => (PORTFOLIOS.find(x => x[0] === p) || PORTFOLIOS[3])[1];
+export const portfolioFor = companyId => companyId === "dreemfire" ? "fire" : companyId === "dreemfruit" ? "fruit" : "other";
+// Who sees which to-dos (v29):
+// - the owner sees all; everyone sees to-dos they are part of (people: made it, it is theirs, named on it);
+// - plus the owner's grid todoVis/{me}.see = { assigneeUid: [portfolios] } – never private ones.
+// One query per (person, portfolio) so the database rules can check each one.
 export function watchTasks(cb) {
-  const uid = state.user.uid;
-  const q = isManager() ? query(collection(db, "orgs", ORG_ID, "tasks")) : query(collection(db, "orgs", ORG_ID, "tasks"), where("people", "array-contains", uid));
-  return onSnapshot(q, snap => cb(snap.docs.map(d => ({ id: d.id, ...d.data(TS) }))));
+  const uid = state.user.uid, col = collection(db, "orgs", ORG_ID, "tasks");
+  const rows = snap => snap.docs.map(d => ({ id: d.id, ...d.data(TS) }));
+  if (isOwner()) { state.todoSee = null; return onSnapshot(query(col), snap => cb(rows(snap))); }
+  const parts = new Map(); let subs = [];
+  const all = () => { const m = new Map(); parts.forEach(l => l.forEach(t => m.set(t.id, t))); cb([...m.values()]); };
+  const listen = (key, q) => onSnapshot(q, snap => { parts.set(key, rows(snap)); all(); }, e => { console.warn("tasks", key, e.code); parts.delete(key); all(); });
+  const own = listen("own", query(col, where("people", "array-contains", uid)));
+  const vis = onSnapshot(doc(db, "orgs", ORG_ID, "todoVis", uid), s => {
+    subs.forEach(u => u()); subs = [];
+    [...parts.keys()].filter(k => k !== "own").forEach(k => parts.delete(k));
+    const see = (s.exists() && s.data().see) || {};
+    state.todoSee = see;
+    for (const [a, pfs] of Object.entries(see)) for (const p of pfs || []) if (p !== "personal" && a !== uid)
+      subs.push(listen(a + "/" + p, query(col, where("assignee", "==", a), where("private", "==", false), where("portfolio", "==", p))));
+    all();
+  }, () => { state.todoSee = {}; });
+  return () => { own(); vis(); subs.forEach(u => u()); };
 }
+// Owner: change a to-do's portfolio (also confirms an AI-suggested one).
+export const setTaskPortfolio = (task, p) => updateDoc(doc(db, "orgs", ORG_ID, "tasks", task.id), { portfolio: p, private: p === "personal" || task.source === "email", pfCheck: false });
+// Owner: the "who sees whose to-dos" grid.
+export function watchTodoVis(cb) {
+  return onSnapshot(collection(db, "orgs", ORG_ID, "todoVis"), snap => cb(Object.fromEntries(snap.docs.map(d => [d.id, d.data().see || {}]))));
+}
+export const setTodoVis = (viewer, see) => setDoc(doc(db, "orgs", ORG_ID, "todoVis", viewer), { see, updatedAt: serverTimestamp(), by: state.user.uid });
 // Named to-do lists (e.g. Orchard, Packhouse, Workshop, dreemFIRE office). Tasks can belong to one list.
 export function watchLists(cb) {
   return onSnapshot(collection(db, "orgs", ORG_ID, "lists"), snap => cb(snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => a.name.localeCompare(b.name))));
@@ -306,15 +335,19 @@ export async function createList(name, companyId) {
   return ref.id;
 }
 export const setTaskList = (task, listId) => updateDoc(doc(db, "orgs", ORG_ID, "tasks", task.id), { listId: listId || null });
-export async function createTask({ chat, msgId, text, assignee, due, listId }) {
+export async function createTask({ chat, msgId, text, assignee, due, listId, portfolio }) {
   const uid = state.user.uid;
   text = text.trim(); if (!text) throw new Error("Write what needs to be done.");
   const b = writeBatch(db);
   const ref = doc(collection(db, "orgs", ORG_ID, "tasks"));
+  const companyId = chat?.companyId || state.me.companyIds?.[0] || null;
+  // Personal only for a to-do you make for yourself; it is private.
+  const pf = portfolio === "personal" && assignee !== uid ? "other" : (portfolio || portfolioFor(companyId));
   b.set(ref, {
     text: text.slice(0, 500), assignee, createdBy: uid, people: [...new Set([uid, assignee])],
     due: due || today(), status: "open", chatId: chat?.id || null, msgId: msgId || null, listId: listId || null,
-    companyId: chat?.companyId || state.me.companyIds?.[0] || null, siteId: null, block: null,
+    portfolio: pf, private: pf === "personal",
+    companyId, siteId: null, block: null,
     createdAt: serverTimestamp(), doneAt: null
   });
   let mref = null;
