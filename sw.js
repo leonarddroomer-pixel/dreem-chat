@@ -1,5 +1,5 @@
 // Service worker: keeps the app shell and Firebase SDK on the phone so the app opens instantly, even offline.
-const CACHE = "dreem-chat-v25";
+const CACHE = "dreem-chat-v26";
 const SDK = "https://www.gstatic.com/firebasejs/11.0.2/";
 const SHELL = ["./", "index.html", "app.css", "js/ui.js", "js/store.js", "js/config.js", "manifest.json", "icon.svg", "icon-192.png", "icon-512.png",
   SDK + "firebase-app.js", SDK + "firebase-auth.js", SDK + "firebase-firestore.js"];
@@ -29,7 +29,8 @@ self.addEventListener("push", e => {
       if (open) { open.postMessage({ locate: true }); return; }
       return self.registration.showNotification(d.title || "Location requested", { body: d.body || "Tap to share where you are", tag: "locate", renotify: true, requireInteraction: true, icon: "icon-192.png", badge: "icon-192.png", data: { locate: true } });
     }
-    if (open) return;
+    // Stay quiet only if the app is the window actually in use (focused); a PC window behind others still pings.
+    if (cs.some(c => c.visibilityState === "visible" && c.focused)) return;
     return self.registration.showNotification(d.title || "dreem Chat", { body: d.body || "", tag: d.chatId || "dreem", renotify: true, icon: "icon-192.png", badge: "icon-192.png", data: { chat: d.chatId } });
   }));
 });
