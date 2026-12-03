@@ -126,3 +126,36 @@ input[type=text], input[type=password], input[type=tel], select { width:100%; pa
 @keyframes flash { 0%,40% { box-shadow:0 0 0 3px var(--g2); } 100% { box-shadow:0 1px 1px #0001; } }
 .fwdp { margin:10px 14px 4px; padding:8px 10px; background:#f0f2f5; border-left:4px solid var(--g2); border-radius:6px; white-space:pre-wrap; max-height:6.5em; overflow:hidden; }
 label.check.fc { margin:0; font-size:16px; color:inherit; cursor:pointer; }
+/* ---------- PC / wide screens (≥900px): WhatsApp Desktop style, v27. Phones never get body.wide. ---------- */
+body.wide { display:flex; background:#dfe3dd; overflow:hidden; }
+body.wide #side { display:flex; width:clamp(340px, 32vw, 440px); flex:none; height:100vh; background:#fff; border-right:1px solid #d6d6d6; }
+body.wide #app { flex:1; min-width:0; max-width:none; margin:0; height:100vh; }
+body.wide #app .tabs, body.wide #app .fab, body.wide #upd, body.wide #meBtn { display:none; }
+.rail { width:72px; flex:none; background:var(--g); display:flex; flex-direction:column; align-items:center; padding:10px 0; gap:4px; }
+.rail .logo { width:40px; height:40px; border-radius:12px; background:#fff; color:var(--g); font-weight:800; font-size:22px; display:flex; align-items:center; justify-content:center; margin-bottom:10px; }
+.rail button { position:relative; width:62px; border:0; background:none; color:#cfe3d6; border-radius:12px; padding:7px 0 5px; cursor:pointer; display:flex; flex-direction:column; align-items:center; gap:2px; }
+.rail button:hover { background:#ffffff1a; color:#fff; }
+.rail button.on { background:#ffffff2e; color:#fff; }
+.rail .ri { font-size:20px; line-height:1; } .rail .rl { font-size:11px; font-weight:600; }
+.rail .rb { position:absolute; top:2px; right:8px; min-width:18px; height:18px; padding:0 5px; border-radius:9px; background:#25d366; color:#fff; font-size:11px; font-weight:700; line-height:18px; }
+.rail .sp { flex:1; }
+.clist { flex:1; min-width:0; display:flex; flex-direction:column; }
+.clist .ch { display:flex; align-items:center; padding:16px 16px 8px; font-size:20px; } .clist .ch b { flex:1; color:var(--g); }
+.clist .ch button { border:0; background:var(--g2); color:#fff; width:34px; height:34px; border-radius:10px; font-size:20px; cursor:pointer; }
+.clist .sq { padding:4px 12px 8px; }
+.clist .sq input { width:100%; border:0; background:#f0f2f5; border-radius:10px; padding:9px 12px; font-size:15px; outline:none; }
+.clist .sl { flex:1; overflow-y:auto; }
+body.wide .row { border-bottom:0; padding:10px 14px; }
+body.wide .row:hover { background:#f5f6f6; }
+body.wide .row.sel { background:#e9edef; }
+body.wide header { min-height:60px; background:#f0f2f5; color:#111; border-bottom:1px solid #e0e0e0; }
+body.wide header button { color:#54656f; }
+body.wide main { background:#fff; }
+body.wide main > .pad, body.wide main > .row, body.wide main > .sect { max-width:860px; }
+body.wide .msgs { padding:14px 7%; }
+body.wide .b { max-width:min(65%, 620px); }
+body.wide .compose { padding-left:7%; padding-right:7%; background:#f0f2f5; }
+body.wide .pv { max-width:none; }
+body.wide button, body.wide .row { cursor:pointer; }
+.pick { height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; color:var(--mut); background:#f7f8f6; text-align:center; padding:20px; }
+.pick .pk-i { font-size:56px; } .pick b { font-size:22px; color:var(--g); }
