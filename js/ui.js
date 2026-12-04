@@ -13,7 +13,7 @@ const ICON_MIC = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 
 const ICON_SEND = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.4 20.4 21 12 3.4 3.6 3.4 10.2 15 12 3.4 13.8z"/></svg>`;
 const ICON_CLIP = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 6.5v10a4.5 4.5 0 0 1-9 0V5a3 3 0 0 1 6 0v10.5a1.5 1.5 0 0 1-3 0V6.5H9v9a3 3 0 0 0 6 0V5a4.5 4.5 0 0 0-9 0v11.5a6 6 0 0 0 12 0v-10h-1.5z"/></svg>`;
 let unsubMsgs = null, suggestions = [], unsubSug = null, buys = [], unsubBuy = null, notes = [], unsubNotes = null;
-let replyTo = null, fwdMsg = null, ships = null, unsubShip = null;
+let replyTo = null, fwdMsg = null, ships = null, unsubShip = null, editing = null;
 const BUYFOR = ["Packshed", "Farm", "Workshop", "Office", "Cleaning", "Other"];
 
 function toast(msg) {
@@ -320,12 +320,22 @@ function drawChat() {
   }
   const inf = document.getElementById("inf"); if (inf) inf.onclick = () => push({ name: "info", id: c.id, tab: view.tab });
   const tx = document.getElementById("tx");
-  const send = () => { const cur = S.state.chats.find(x => x.id === view.id); if (!tx.value.trim()) return; S.sendText(cur, tx.value, replyFor()); setReply(null); tx.value = ""; tx.style.height = ""; sd.blur(); tx.focus(); };
+  const send = () => {
+    const cur = S.state.chats.find(x => x.id === view.id), ed = editFor();
+    if (ed) { // v30: saving a change to my own message
+      const last = lastList[lastList.length - 1]?.id === ed.id;
+      S.editMessage(cur, ed, tx.value, last).then(() => toast("Message changed")).catch(e => toast(friendly(e)));
+      setEdit(null); tx.value = ""; tx.style.height = ""; sd.blur(); return;
+    }
+    if (!tx.value.trim()) return; S.sendText(cur, tx.value, replyFor()); setReply(null); tx.value = ""; tx.style.height = ""; sd.blur(); tx.focus();
+  };
   const sd = document.getElementById("sd");
   const setBtn = () => { const has = !!tx.value.trim(); sd.innerHTML = has ? ICON_SEND : ICON_MIC; sd.title = has ? "Send" : "Voice note"; };
   sd.onclick = () => tx.value.trim() ? (send(), setBtn()) : startVoice();
   tx.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && window.matchMedia("(pointer:fine)").matches) { e.preventDefault(); send(); setBtn(); } });
   tx.addEventListener("input", () => { tx.style.height = ""; tx.style.height = Math.min(tx.scrollHeight, 120) + "px"; setBtn(); });
+  if (editing && editing.chatId !== view.id) editing = null;
+  if (editing) { tx.value = editing.msg.text || ""; setBtn(); }
   showReply();
   wireSwipe(document.getElementById("ms"));
   older = []; cursor = null;
@@ -357,7 +367,7 @@ function drawMessages(list) {
     const fwd = m.fwd ? `<div class="fwd">↪ Forwarded</div>` : "";
     const quote = m.reply ? `<div class="rq" data-jump="${esc(m.reply.id)}"><b>${esc(nameOf(m.reply.from))}</b><span>${esc(m.reply.text)}</span></div>` : "";
     out += `<div class="b ${mine ? "me" : ""}" data-mid="${m.id}">${!mine && c?.type === "group" ? `<div class="who">${esc(S.state.staff[m.from]?.name || "")}</div>` : ""}${fwd}${quote}${body}
-      ${taskLine(m)}<div class="meta">${ms_ ? new Date(ms_).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""} ${mine && c ? ticks(c, m) : ""}</div></div>`;
+      ${taskLine(m)}<div class="meta">${m.editedAt ? '<span class="edt">edited</span> ' : ""}${ms_ ? new Date(ms_).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""} ${mine && c ? ticks(c, m) : ""}</div></div>`;
     // AI suggestion: shown to everyone in the chat; anyone can add it (for anyone, via "Change") or dismiss it.
     const sg = suggestions.find(x => x.msgId === m.id);
     if (sg) out += `<div class="sug ${mine ? "" : "them"}" data-sg="${sg.id}"><div>💡 Suggested to-do for <b>${esc(sg.assignee ? (sg.assignee === me ? "me" : S.state.staff[sg.assignee]?.name || "?") : "?")}</b>${sg.due && sg.due !== S.today() ? " by " + esc(sg.due) : " today"}${sg.block ? " · " + esc(sg.block) : ""}:<br>${esc(sg.text)}</div>
@@ -388,12 +398,13 @@ function drawMessages(list) {
     if (open) return;
     const cur = S.state.chats.find(x => x.id === view.id);
     const bar = document.createElement("div"); bar.className = "mact";
-    bar.innerHTML = (cur?.archived ? "" : `<button data-x="r">↩ Reply</button>`) + `<button data-x="f">↪ Forward</button><button data-x="s">📤 WhatsApp / share</button>`
+    bar.innerHTML = (S.canEdit(cur, msg) ? `<button data-x="e">✏️ Edit</button>` : "") + (cur?.archived ? "" : `<button data-x="r">↩ Reply</button>`) + `<button data-x="f">↪ Forward</button><button data-x="s">📤 WhatsApp / share</button>`
       + (msg.taskId ? "" : `<button data-x="t">📌 Add to to-do list</button><button data-x="b">🛒 Add to buy list</button>`);
     const said = msg.type === "voice" ? (msg.transcript || "Voice note – ") : msg.text;
     const prep = prepShare(msg); // fetch the photo / voice note now so the phone's share sheet opens straight away
     const on = (x, f) => { const b = bar.querySelector(`[data-x="${x}"]`); if (b) b.onclick = ev => { ev.stopPropagation(); f(); }; };
     on("r", () => { bar.remove(); setReply(msg); });
+    on("e", () => { bar.remove(); setEdit(msg); });
     on("f", () => { fwdMsg = msg; push({ name: "forward", from: view.id, tab: "chats" }); });
     on("s", () => { bar.remove(); shareOut(msg, prep); });
     on("t", () => push({ name: "newTask", chatId: view.id, msgId: msg.id, text: msg.type === "voice" && !msg.transcript ? "Voice note – " : said, tab: "chats" }));
@@ -411,13 +422,32 @@ function drawMessages(list) {
 // ---------- reply, forward, share ----------
 const nameOf = uid => uid === S.state.me?.uid ? "You" : S.state.staff[uid]?.name || "";
 const replyFor = () => replyTo && replyTo.chatId === view.id ? replyTo.msg : null;
+const editFor = () => editing && editing.chatId === view.id ? editing.msg : null;
 function setReply(msg) {
   replyTo = msg ? { chatId: view.id, msg } : null;
+  if (msg) editing = null;
   showReply();
   if (msg) document.getElementById("tx")?.focus();
 }
+// v30: edit my own message – the old text goes into the message box with an "Editing" bar; ➤ saves, ✕ cancels.
+function setEdit(msg) {
+  const tx = document.getElementById("tx"), had = !!editFor();
+  editing = msg ? { chatId: view.id, msg } : null;
+  if (msg) replyTo = null;
+  showReply();
+  if (!tx) return;
+  if (msg) { tx.value = msg.text || ""; tx.dispatchEvent(new Event("input")); tx.focus(); tx.setSelectionRange(tx.value.length, tx.value.length); }
+  else if (had) { tx.value = ""; tx.dispatchEvent(new Event("input")); }
+}
 function showReply() {
   const el = document.getElementById("rbar"); if (!el) return;
+  const e = editFor();
+  if (e) {
+    el.hidden = false;
+    el.innerHTML = `<div class="rq ed"><b>✏️ Editing your message</b><span>${esc(S.msgSnippet(e).slice(0, 200))}</span></div><button id="rbx" title="Cancel editing">✕</button>`;
+    el.querySelector("#rbx").onclick = () => setEdit(null);
+    return;
+  }
   const m = replyFor();
   if (!m) { el.hidden = true; el.innerHTML = ""; return; }
   el.hidden = false;
