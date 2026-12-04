@@ -113,6 +113,22 @@ function startAll() {
 }
 
 export const tsMs = t => (t && t.toMillis ? t.toMillis() : t instanceof Date ? t.getTime() : 0);
+// v30: change your own sent message (text, or a photo/file caption) within EDIT_MINUTES, like WhatsApp.
+export const EDIT_MINUTES = 15;
+export const canEdit = (chat, m) => !!(m && state.user && m.from === state.user.uid && chat && !chat.archived
+  && ["text", "image", "file"].includes(m.type || "text") && !m.taskId && !m.fwd && !m.pending
+  && Date.now() - tsMs(m.at) < EDIT_MINUTES * 60000);
+export async function editMessage(chat, m, text, isLast) {
+  text = String(text || "").trim();
+  if (!text && (m.type || "text") === "text") throw new Error("Type the new message, or tap ✕ to keep the old one.");
+  if (!canEdit(chat, m)) throw new Error(`Messages can only be changed in the first ${EDIT_MINUTES} minutes.`);
+  if (text === (m.text || "")) return;
+  const b = writeBatch(db);
+  b.update(doc(db, "orgs", ORG_ID, "chats", chat.id, "messages", m.id), { text: text.slice(0, 4000), editedAt: serverTimestamp() });
+  // Keep the chat list preview right when the changed message is the newest one.
+  if (isLast && chat.lastFrom === state.user.uid) b.update(doc(db, "orgs", ORG_ID, "chats", chat.id), { lastText: text.slice(0, 120) });
+  await b.commit();
+}
 
 // ---------- chats ----------
 export function chatTitle(c) {
