@@ -179,3 +179,4 @@ table.vis .mini { border:0; border-radius:12px; padding:4px 8px; background:#e7f
 /* ---------- edit a sent message (v30) ---------- */
 .b .meta .edt { font-style:italic; margin-right:2px; }
 .rbar .rq.ed { border-left-color:#f0b400; }
+.task .mini.rpl { background:#eef3ef; padding:6px 9px; }
