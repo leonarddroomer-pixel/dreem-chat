@@ -740,16 +740,20 @@ function talkConfirm(r) {
 async function talkRun() {
   if (!talk || talk.running) return;
   talk.running = true; clearTimeout(talk.timer);
-  const out = [];
-  for (const a of talk.acts) {
+  const out = [], sent = [];
+  // Messages first, so a to-do for someone in that chat can be linked to it ("📌 To-do for …" appears there).
+  const order = [...talk.acts.filter(a => a.type === "message"), ...talk.acts.filter(a => a.type !== "message")];
+  for (const a of order) {
     try {
       if (a.type === "message") {
         const chatId = a.chatId || await S.openDirect(a.person);
         const chat = S.state.chats.find(c => c.id === chatId) || { id: chatId };
-        await S.sendVoiceCmd(chat, talk.rec.dataUrl, talk.rec.secs, a.text);
+        const msgId = await S.sendVoiceCmd(chat, talk.rec.dataUrl, talk.rec.secs, a.text);
+        sent.push({ chat, msgId });
         out.push("✓ Sent to " + (S.chatTitle(chat) || "the chat"));
       } else if (a.type === "todo") {
-        await S.createTask({ chat: null, text: a.text, assignee: a.assignee, due: a.due || "", listId: "", portfolio: a.portfolio || "", involved: a.involved || [] });
+        const link = sent.find(x => (x.chat.members || []).includes(a.assignee));
+        await S.createTask({ chat: link ? link.chat : null, msgId: link ? link.msgId : null, text: a.text, assignee: a.assignee, due: a.due || "", listId: "", portfolio: a.portfolio || "", involved: a.involved || [] });
         out.push("✓ To-do added for " + (a.assignee === S.state.me.uid ? "you" : S.state.staff[a.assignee]?.name || "?"));
       } else if (a.type === "buy") {
         await S.createBuy({ chat: null, what: a.what, qty: a.qty || "", forr: a.forr || "", urgent: !!a.urgent, notes: "", buyer: a.buyer || "" });
