@@ -507,7 +507,7 @@ export function sendVoiceCmd(chat, dataUrl, seconds, text) {
     companyId: chat.companyId || null, siteId: chat.siteId || null
   });
   b.update(doc(db, "orgs", ORG_ID, "chats", chat.id), { lastText: ("🎤 " + (text || "Voice note")).slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
-  return b.commit().then(() => { emit({ type: "sent" }); notifyServer(chat.id, ref.id); });
+  return b.commit().then(() => { emit({ type: "sent" }); notifyServer(chat.id, ref.id); return ref.id; });
 }
 
 // ---------- server (push notifications, AI to-do suggestions, PIN reset) ----------
