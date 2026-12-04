@@ -180,3 +180,8 @@ table.vis .mini { border:0; border-radius:12px; padding:4px 8px; background:#e7f
 .b .meta .edt { font-style:italic; margin-right:2px; }
 .rbar .rq.ed { border-left-color:#f0b400; }
 .task .mini.rpl { background:#eef3ef; padding:6px 9px; }
+/* ---------- involved people on a to-do (v32) ---------- */
+.invl { display:flex; flex-wrap:wrap; gap:6px; margin:4px 0 6px; }
+.invl label.chk { display:inline-flex; align-items:center; gap:4px; margin:0; padding:5px 10px; border:1px solid #cfe0d4; border-radius:16px; font-size:14px; color:var(--g); background:#fff; cursor:pointer; }
+.invl label.chk input { margin:0; accent-color:var(--g2); }
+.task input[type=checkbox]:disabled { opacity:.35; }
