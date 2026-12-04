@@ -60,6 +60,8 @@ async function boot() {
       unsubSug = S.watchSuggestions(l => { suggestions = l; if (view.name === "chat") drawMessages(lastList); });
       view = { name: "home", tab: "chats" }; askNotify(); S.startLocationSharing();
       if (new URLSearchParams(location.search).has("locate")) { history.replaceState({}, "", "./"); answerLocate(); }
+      // Home-screen shortcut "Talk" (long-press the app icon on Android) opens straight into push-to-talk.
+      if (new URLSearchParams(location.search).has("talk")) { history.replaceState({}, "", "./"); setTimeout(startTalk, 300); }
       return render();
     }
     if (me?.error) toast(friendly(me.error));
@@ -157,7 +159,9 @@ function drawHome() {
   h(`<header><h1>${wide() ? wideTitle : "dreem Chat"}</h1><button id="upd" title="Update the app">⟳</button><button id="meBtn" title="Me">☰</button></header>
     ${tabsBar(tab)}
     ${offlineBar()}<main id="m"></main>
-    ${tab === "chats" && S.canCreateGroups() ? `<button class="fab" id="fab" title="New group">＋</button>` : ""}`);
+    ${tab === "chats" && S.canCreateGroups() ? `<button class="fab" id="fab" title="New group">＋</button>` : ""}
+    <button class="ptt" id="ptt" title="Talk: send a message or add a to-do by voice" aria-label="Talk">${PTT_ICON}</button>`);
+  document.getElementById("ptt").onclick = startTalk;
   wireTabs();
   document.getElementById("meBtn").onclick = () => push({ name: "me" });
   document.getElementById("upd").onclick = forceUpdate;
@@ -247,9 +251,11 @@ function drawSide() {
   const items = [["chats", "💬", "Chats", unread], ["todo", "✅", "To-do", myOpen], ["buy", "🛒", "Buy", toBuy], ["notes", "📝", "Notes", 0], ["people", "👥", "People", 0]];
   side.querySelector("#rail").innerHTML = `<div class="logo" title="dreem Chat">d</div>` + items.map(([k, i, l, n]) =>
     `<button data-st="${k}" class="${k === tab ? "on" : ""}" title="${l}"><span class="ri">${i}</span><span class="rl">${l}</span>${n ? `<span class="rb">${n > 99 ? "99+" : n}</span>` : ""}</button>`).join("")
+    + `<button data-sx="talk" class="rtalk" title="Talk: send a message or add a to-do by voice"><span class="ri">${PTT_ICON}</span><span class="rl">Talk</span></button>`
     + `<div class="sp"></div><button data-sx="upd" title="Update the app"><span class="ri">⟳</span><span class="rl">Update</span></button><button data-sx="me" title="Me / settings"><span class="ri">☰</span><span class="rl">Me</span></button>`;
   side.querySelectorAll("[data-st]").forEach(b => b.onclick = () => go({ name: "home", tab: b.dataset.st }));
   side.querySelector('[data-sx="upd"]').onclick = forceUpdate;
+  side.querySelector('[data-sx="talk"]').onclick = startTalk;
   side.querySelector('[data-sx="me"]').onclick = () => push({ name: "me", tab });
   document.title = unread ? `(${unread}) dreem Chat` : "dreem Chat";
   drawSideList();
@@ -618,6 +624,147 @@ async function startVoice() {
   rec.tick = setInterval(() => { const s = (Date.now() - t0) / 1000; tm.textContent = S.fmtSecs(s); if (s >= 180) mr.stop(); }, 250);
   document.getElementById("rx").onclick = () => { if (rec) { rec.cancel = true; mr.stop(); } };
   document.getElementById("rs").onclick = () => mr.state !== "inactive" && mr.stop();
+}
+
+// ---------- push-to-talk (v33) ----------
+// Red button → record → the server's AI works out what to do ("send to Brian …", "add to Natasha's to-do …",
+// "add milk to the buy list", "remind me at 3 …") → the phone reads it back and does it after 5 seconds unless
+// Cancel is tapped. Messages go as a voice note with the clean text underneath. Nothing runs if the AI is unsure.
+const PTT_ICON = `<svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path fill="currentColor" d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-6a3.5 3.5 0 1 0-7 0v6A3.5 3.5 0 0 0 12 15Zm6-3.5a6 6 0 0 1-12 0H4.2a7.8 7.8 0 0 0 6.9 7.7V22h1.8v-2.8a7.8 7.8 0 0 0 6.9-7.7Z"/></svg>`;
+let talk = null;
+function talkUI(html) {
+  let el = document.getElementById("pttv");
+  if (!el) { el = document.createElement("div"); el.id = "pttv"; document.body.appendChild(el); }
+  el.innerHTML = html;
+  return el;
+}
+function talkClose() {
+  if (talk) { clearInterval(talk.tick); clearTimeout(talk.timer); try { talk.stream?.getTracks().forEach(t => t.stop()); talk.ac?.close(); } catch (e) {} }
+  try { speechSynthesis.cancel(); } catch (e) {}
+  talk = null; document.getElementById("pttv")?.remove();
+}
+function say(text, then) {
+  let done = false; const fin = () => { if (!done) { done = true; then && then(); } };
+  try {
+    if (!window.speechSynthesis || !text) return fin();
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text); u.lang = "en-ZA"; u.rate = 1.05;
+    u.onend = fin; u.onerror = fin;
+    speechSynthesis.speak(u);
+    setTimeout(fin, Math.min(20000, 1500 + text.length * 75)); // some phones never fire onend
+  } catch (e) { fin(); }
+}
+async function startTalk() {
+  if (talk) return;
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast("This phone's browser can't record here. Add the app to the home screen and try again.");
+  try { speechSynthesis?.speak(new SpeechSynthesisUtterance("")); } catch (e) {} // unlock speech on iPhone (needs the tap)
+  talk = { phase: "rec" };
+  talkUI(`<div class="pt-box"><div class="pt-mic rec">${PTT_ICON}</div><div class="pt-h">Listening…</div><div class="pt-s" id="ptm">0:00</div>
+    <div class="pt-hint">Say for example:<br>“Send to Brian: the truck will be late”<br>“Add to Natasha's to-do: order boxes by Friday”<br>“Add gloves to the buy list” · “Remind me at 3 to phone Simon”</div>
+    <div class="pt-btns"><button class="pt-no" id="ptx">Cancel</button><button class="pt-yes" id="pts">Done</button></div></div>`);
+  document.getElementById("ptx").onclick = talkClose;
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+  catch (e) { talkClose(); return toast("Microphone blocked. Allow the microphone for this app in the phone settings."); }
+  if (!talk) { stream.getTracks().forEach(t => t.stop()); return; }
+  talk.stream = stream;
+  const type = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4", "audio/webm"].find(t => MediaRecorder.isTypeSupported(t)) || "";
+  const mr = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 24000 } : { audioBitsPerSecond: 24000 });
+  const chunks = [], t0 = Date.now();
+  talk.mr = mr;
+  mr.ondataavailable = e => e.data.size && chunks.push(e.data);
+  // Stop by itself after ~1.8 s of quiet once you have spoken (hands-free); Done also stops it.
+  try {
+    const ac = new (window.AudioContext || window.webkitAudioContext)(); talk.ac = ac;
+    const an = ac.createAnalyser(); an.fftSize = 1024; ac.createMediaStreamSource(stream).connect(an);
+    const buf = new Uint8Array(an.fftSize); let base = 0, n = 0, spoke = false, quiet = Date.now();
+    talk.tick = setInterval(() => {
+      an.getByteTimeDomainData(buf);
+      let sum = 0; for (const v of buf) sum += (v - 128) * (v - 128);
+      const rms = Math.sqrt(sum / buf.length) / 128, now = Date.now(), el = document.getElementById("ptm");
+      if (el) el.textContent = S.fmtSecs((now - t0) / 1000);
+      if (now - t0 < 500) { base += rms; n++; return; }
+      const thr = Math.max(0.03, (base / Math.max(1, n)) * 2.5);
+      if (rms > thr) { spoke = true; quiet = now; } else if (spoke && now - quiet > 1800 && mr.state === "recording") mr.stop();
+      if (!spoke && now - t0 > 9000 && mr.state === "recording") { talk.empty = true; mr.stop(); }
+      if (now - t0 > 60000 && mr.state === "recording") mr.stop();
+    }, 100);
+  } catch (e) { talk.tick = setInterval(() => { const el = document.getElementById("ptm"); if (el) el.textContent = S.fmtSecs((Date.now() - t0) / 1000); if (Date.now() - t0 > 60000 && mr.state === "recording") mr.stop(); }, 250); }
+  document.getElementById("pts").onclick = () => mr.state === "recording" && mr.stop();
+  mr.onstop = async () => {
+    if (!talk) return;
+    clearInterval(talk.tick); stream.getTracks().forEach(t => t.stop()); try { talk.ac?.close(); } catch (e) {}
+    const secs = (Date.now() - t0) / 1000;
+    if (talk.empty || !chunks.length || secs < 1) { say("I didn't hear anything."); talkClose(); return toast("Didn't hear anything – try again."); }
+    const blob = new Blob(chunks, { type: mr.mimeType || type || "audio/webm" });
+    const dataUrl = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob); });
+    talk.rec = { dataUrl, secs };
+    talkUI(`<div class="pt-box"><div class="pt-mic busy">${PTT_ICON}</div><div class="pt-h">Working it out…</div><div class="pt-btns"><button class="pt-no" id="ptx">Cancel</button></div></div>`);
+    document.getElementById("ptx").onclick = talkClose;
+    try {
+      const r = await S.voiceCommand(dataUrl.split(",")[1], blob.type);
+      if (talk) talkConfirm(r);
+    } catch (e) { if (talk) { say("Sorry, that didn't work."); talkUI(`<div class="pt-box"><div class="pt-h">That didn't work</div><div class="pt-s">${esc(friendly(e))}</div><div class="pt-btns"><button class="pt-no" id="ptx">Close</button><button class="pt-yes" id="ptr">Try again</button></div></div>`); document.getElementById("ptx").onclick = talkClose; document.getElementById("ptr").onclick = () => { talkClose(); startTalk(); }; } }
+  };
+  mr.start(500);
+}
+const talkLine = a => {
+  const nm = u => u === S.state.me.uid ? "me" : S.state.staff[u]?.name || "?";
+  if (a.type === "message") return `💬 <b>To ${esc(a.chatId ? S.chatTitle(S.state.chats.find(c => c.id === a.chatId) || {}) : nm(a.person))}:</b> ${esc(a.text)}`;
+  if (a.type === "todo") return `📌 <b>To-do for ${esc(nm(a.assignee))}</b>${a.involved?.length ? " (with " + esc(a.involved.map(nm).join(", ")) + ")" : ""}: ${esc(a.text)}${a.due ? ` · <span class="small">by ${esc(a.due)}</span>` : ""}`;
+  if (a.type === "buy") return `🛒 <b>Buy list:</b> ${esc(a.what)}${a.qty ? " × " + esc(a.qty) : ""}${a.urgent ? " (urgent)" : ""}`;
+  if (a.type === "note") return `📝 <b>Note${a.remindAt ? " – remind " + esc(a.remindAt.replace("T", " ")) : ""}:</b> ${esc(a.text)}`;
+  return "";
+};
+function talkConfirm(r) {
+  const acts = (r.actions || []).filter(a => ["message", "todo", "buy", "note"].includes(a.type));
+  if (!acts.length) {
+    say(r.unclear || "Sorry, I didn't understand what to do.");
+    talkUI(`<div class="pt-box"><div class="pt-h">Not sure what to do</div><div class="pt-s">${esc(r.unclear || "")}</div>${r.transcript ? `<div class="pt-tx">“${esc(r.transcript)}”</div>` : ""}<div class="pt-btns"><button class="pt-no" id="ptx">Close</button><button class="pt-yes" id="ptr">Try again</button></div></div>`);
+    document.getElementById("ptx").onclick = talkClose; document.getElementById("ptr").onclick = () => { talkClose(); startTalk(); };
+    return;
+  }
+  talk.acts = acts;
+  talkUI(`<div class="pt-box"><div class="pt-h">About to do this</div><div class="pt-list">${acts.map(a => `<div class="pt-act">${talkLine(a)}</div>`).join("")}</div>
+    ${r.transcript ? `<div class="pt-tx">You said: “${esc(r.transcript)}”</div>` : ""}<div class="pt-cd" id="ptc">Reading it back…</div>
+    <div class="pt-btns"><button class="pt-no big" id="ptx">Cancel</button><button class="pt-yes" id="pty">Do it now</button></div></div>`);
+  document.getElementById("ptx").onclick = () => { say("Cancelled."); talkClose(); toast("Cancelled – nothing was sent"); };
+  document.getElementById("pty").onclick = talkRun;
+  say(r.say || "Doing it now.", () => {
+    if (!talk || talk.running) return;
+    let left = 5; const el = document.getElementById("ptc");
+    const step = () => { if (!talk || talk.running) return; if (left <= 0) return talkRun(); if (el) el.textContent = `Doing it in ${left}… tap Cancel to stop`; left--; talk.timer = setTimeout(step, 1000); };
+    step();
+  });
+}
+async function talkRun() {
+  if (!talk || talk.running) return;
+  talk.running = true; clearTimeout(talk.timer);
+  const out = [];
+  for (const a of talk.acts) {
+    try {
+      if (a.type === "message") {
+        const chatId = a.chatId || await S.openDirect(a.person);
+        const chat = S.state.chats.find(c => c.id === chatId) || { id: chatId };
+        await S.sendVoiceCmd(chat, talk.rec.dataUrl, talk.rec.secs, a.text);
+        out.push("✓ Sent to " + (S.chatTitle(chat) || "the chat"));
+      } else if (a.type === "todo") {
+        await S.createTask({ chat: null, text: a.text, assignee: a.assignee, due: a.due || "", listId: "", portfolio: a.portfolio || "", involved: a.involved || [] });
+        out.push("✓ To-do added for " + (a.assignee === S.state.me.uid ? "you" : S.state.staff[a.assignee]?.name || "?"));
+      } else if (a.type === "buy") {
+        await S.createBuy({ chat: null, what: a.what, qty: a.qty || "", forr: a.forr || "", urgent: !!a.urgent, notes: "", buyer: a.buyer || "" });
+        out.push("✓ Added to the buy list");
+      } else if (a.type === "note") {
+        await S.saveNote(null, { text: a.text, remindAt: a.remindAt || "" });
+        out.push(a.remindAt ? "✓ Reminder set" : "✓ Note saved");
+      }
+    } catch (e) { out.push("✗ " + friendly(e)); }
+  }
+  const bad = out.some(x => x.startsWith("✗"));
+  say(bad ? "Something didn't work. Have a look." : "Done.");
+  talkUI(`<div class="pt-box"><div class="pt-h">${bad ? "Partly done" : "Done"}</div><div class="pt-list">${out.map(x => `<div class="pt-act">${esc(x)}</div>`).join("")}</div><div class="pt-btns"><button class="pt-yes" id="ptx">OK</button></div></div>`);
+  document.getElementById("ptx").onclick = talkClose;
+  if (!bad) talk.timer = setTimeout(talkClose, 2500);
 }
 
 // ---------- to-do list ----------
