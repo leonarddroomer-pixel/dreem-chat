@@ -212,3 +212,31 @@ body.wide .ptt { display:none; }
 .pt-no.big { background:#d92d20; color:#fff; }
 .pt-yes { background:var(--g2); color:#fff; }
 #m { padding-bottom:100px; }
+/* ---------- email suggestions + calendar (v36) ---------- */
+.chips.vw button { font-weight:700; }
+.esug { margin:6px 10px; padding:10px 12px; border:1px solid #f0d58a; background:#fffaeb; border-radius:12px; }
+.esug .es-t { font-size:16px; margin-bottom:2px; }
+.esug .es-b { display:flex; gap:6px; margin-top:6px; }
+.esug .mini.no { background:#f3f3f3; color:#666; }
+.cbar { display:flex; align-items:center; gap:6px; padding:8px 12px; }
+.cbar .mini.on { background:var(--g2); color:#fff; }
+.cal { padding:0 10px; }
+.cday { border:1px solid var(--line); border-radius:12px; padding:8px 10px; margin-bottom:8px; background:#fff; }
+.cday.today { border-color:var(--g2); box-shadow:0 0 0 1px var(--g2) inset; }
+.cdh { display:flex; align-items:center; justify-content:space-between; margin-bottom:4px; color:var(--g); }
+.cev { padding:5px 8px; margin:3px 0; background:#e7f3ee; border-radius:8px; cursor:pointer; }
+.cev .ct { font-weight:700; color:var(--g); margin-right:4px; }
+.ctd { padding:4px 2px; display:flex; align-items:flex-start; gap:6px; }
+.ctd.late { color:#b42318; }
+.cnone { color:#bbb; }
+.cgrid { display:grid; grid-template-columns:repeat(7, 1fr); gap:3px; }
+.cgh { text-align:center; font-size:12px; color:var(--mut); padding:2px 0; }
+.cgc { min-height:64px; border:1px solid var(--line); border-radius:8px; padding:3px; background:#fff; cursor:pointer; overflow:hidden; }
+.cgc.off { background:#f6f6f6; color:#aaa; }
+.cgc.today { border-color:var(--g2); box-shadow:0 0 0 1px var(--g2) inset; }
+.cgn { font-size:12px; font-weight:700; }
+.cgi { font-size:10.5px; line-height:1.25; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:#333; }
+.cgi.ev { color:var(--g); font-weight:600; }
+.cgi.more { color:var(--mut); }
+.calink { margin-top:10px; padding:10px; border:1px solid var(--line); border-radius:10px; background:#f7faf8; }
+.calink input { width:100%; padding:8px; font-size:13px; border:1px solid #ccc; border-radius:8px; margin:6px 0; }
