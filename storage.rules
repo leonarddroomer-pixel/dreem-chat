@@ -1,0 +1,25 @@
+rules_version = '2';
+// dreem Chat photos and attachments. Only members of the chat (and the account owner) can see or add files.
+// New files (v26+): orgs/{orgId}/chats/{chatId}/{file}. Files sent before v26 stay at chats/{chatId}/{file}
+// and belong to the dreem account.
+service firebase.storage {
+  match /b/{bucket}/o {
+    function staff(orgId) { return firestore.get(/databases/(default)/documents/orgs/$(orgId)/staff/$(request.auth.uid)).data; }
+    function chat(orgId, chatId) { return firestore.get(/databases/(default)/documents/orgs/$(orgId)/chats/$(chatId)).data; }
+    function allowed(orgId, chatId) {
+      return request.auth != null
+        && firestore.exists(/databases/(default)/documents/orgs/$(orgId)/staff/$(request.auth.uid))
+        && staff(orgId).active == true
+        && (staff(orgId).role == 'owner' || request.auth.uid in chat(orgId, chatId).members);
+    }
+    match /orgs/{orgId}/chats/{chatId}/{file} {
+      allow read: if allowed(orgId, chatId);
+      allow create: if allowed(orgId, chatId) && request.resource.size < 20 * 1024 * 1024;
+      allow update, delete: if false;
+    }
+    match /chats/{chatId}/{file} {
+      allow read: if allowed('dreem', chatId);
+      allow write: if false;
+    }
+  }
+}
