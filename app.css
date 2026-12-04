@@ -176,3 +176,6 @@ table.vis td.own label { display:inline-flex; align-items:center; gap:2px; margi
 table.vis input { width:18px; height:18px; accent-color:var(--g2); cursor:pointer; }
 table.vis td.qk .mini { margin:0 2px; }
 table.vis .mini { border:0; border-radius:12px; padding:4px 8px; background:#e7f3ee; color:var(--g); font-weight:700; font-size:12px; cursor:pointer; }
+/* ---------- edit a sent message (v30) ---------- */
+.b .meta .edt { font-style:italic; margin-right:2px; }
+.rbar .rq.ed { border-left-color:#f0b400; }
