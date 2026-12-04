@@ -655,6 +655,7 @@ function drawTodo(m) {
     return `<div class="check task ${late ? "late" : ""} ${t.status}"><input type="checkbox" data-tk="${t.id}" ${t.status === "done" ? "checked" : ""}>
       <div style="flex:1"><div>${esc(t.text)}</div><div class="small">${t.listId && listSel === "all" ? `<span class="tag" style="margin:0 4px 0 0">${esc(listName(t.listId))}</span>` : ""}${t.due === td ? "Today" : late ? "Overdue · " + esc(t.due) : esc(t.due)}${t.assignee !== me.uid ? " · for " + esc(who) : ""}${t.createdBy !== me.uid ? " · from " + esc(by) : ""}${t.status === "open" && t.createdBy !== t.assignee ? (t.ackAt ? ' · <span class="seen">✓ seen</span>' : ' · <span class="unseen">not seen yet</span>') : ""}</div></div>
       ${t.status === "open" && t.assignee === me.uid && t.createdBy !== me.uid && !t.ackAt ? `<button class="mini" data-ack="${t.id}">Got it</button>` : ""}
+      ${(t.people || []).some(u => u !== me.uid) ? `<button class="mini rpl" data-rpl="${t.id}" title="Reply about this to-do">💬</button>` : ""}
       ${showPf && t.status === "open" ? `<div class="pfbox ${t.pfCheck ? "chk" : ""}">${t.pfCheck ? '<span class="small">AI:</span>' : ""}<select data-pf="${t.id}" title="Portfolio">${S.PORTFOLIOS.map(([k, l]) => `<option value="${k}" ${pfOf(t) === k ? "selected" : ""}>${l}</option>`).join("")}</select>${t.pfCheck ? `<button class="mini" data-pfok="${t.id}" title="Yes, this portfolio">✓</button>` : ""}</div>` : ""}</div>`;
   };
   const nm = u => S.state.staff[u]?.name || "?";
@@ -666,6 +667,7 @@ function drawTodo(m) {
     (done.length ? `<div class="sect">Done</div>` + done.map(row).join("") : "");
   const sc = document.getElementById("sc"); if (sc) sc.onchange = () => { taskScope = sc.value; render(); };
   m.querySelectorAll("[data-pfs]").forEach(b => b.onclick = () => { pfSel = b.dataset.pfs; render(); });
+  m.querySelectorAll("[data-rpl]").forEach(b => b.onclick = () => replyToTask(tasks.find(x => x.id === b.dataset.rpl)));
   m.querySelectorAll("[data-pf]").forEach(sel => sel.onchange = async () => {
     try { await S.setTaskPortfolio(tasks.find(x => x.id === sel.dataset.pf), sel.value); toast("Moved to " + S.portfolioName(sel.value)); } catch (e) { toast(friendly(e)); }
   });
@@ -733,6 +735,25 @@ function drawNewTask() {
     try { await S.createTask({ chat, msgId: view.msgId, text: document.getElementById("tt").value, assignee: document.getElementById("ta").value, due: document.getElementById("td").value, listId: document.getElementById("tl").value, portfolio: document.getElementById("tp")?.value || "" }); if (view.sgId) S.dismissSuggestion({ id: view.sgId }).catch(() => {}); toast("Added to the to-do list"); history.back(); }
     catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
   };
+}
+
+// v31: reply about a to-do. Opens the chat it came from (or a direct chat with the other person) with the
+// to-do quoted in the reply bar, like replying to a message in WhatsApp. ➤ sends it as a normal reply (with push).
+async function replyToTask(t) {
+  if (!t) return;
+  const me = S.state.me.uid;
+  const src = t.chatId && S.state.chats.find(c => c.id === t.chatId && !c.archived && (c.members.includes(me) || S.isOwner()));
+  let chatId = src ? src.id : null;
+  try {
+    if (!chatId) {
+      const other = t.createdBy !== me ? t.createdBy : t.assignee !== me ? t.assignee : (t.people || []).find(u => u !== me);
+      if (!other) return toast("This to-do is only yours.");
+      chatId = await S.openDirect(other);
+    }
+  } catch (e) { return toast(friendly(e)); }
+  replyTo = { chatId, msg: { id: t.msgId || "task_" + t.id, from: t.createdBy, type: "text", text: "📌 To-do: " + t.text + (t.due ? ` (by ${t.due})` : "") } };
+  editing = null;
+  push({ name: "chat", id: chatId, tab: "chats" });
 }
 
 // ---------- who sees whose to-dos (owner only, v29) ----------
