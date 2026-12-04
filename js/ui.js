@@ -14,6 +14,8 @@ const ICON_SEND = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.4 20.
 const ICON_CLIP = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 6.5v10a4.5 4.5 0 0 1-9 0V5a3 3 0 0 1 6 0v10.5a1.5 1.5 0 0 1-3 0V6.5H9v9a3 3 0 0 0 6 0V5a4.5 4.5 0 0 0-9 0v11.5a6 6 0 0 0 12 0v-10h-1.5z"/></svg>`;
 let unsubMsgs = null, suggestions = [], unsubSug = null, buys = [], unsubBuy = null, notes = [], unsubNotes = null;
 let replyTo = null, fwdMsg = null, ships = null, unsubShip = null, editing = null;
+// v36: email suggestions (owner) and calendar.
+let emailSugs = [], unsubEmail = null, events = [], unsubEv = null, todoView = "list", calMode = "week", calDay = null;
 const BUYFOR = ["Packshed", "Farm", "Workshop", "Office", "Cleaning", "Other"];
 
 function toast(msg) {
@@ -51,7 +53,11 @@ async function boot() {
     if (unsubBuy) { unsubBuy(); unsubBuy = null; buys = []; }
     if (unsubNotes) { unsubNotes(); unsubNotes = null; notes = []; }
     if (unsubShip) { unsubShip(); unsubShip = null; ships = null; }
+    if (unsubEmail) { unsubEmail(); unsubEmail = null; emailSugs = []; }
+    if (unsubEv) { unsubEv(); unsubEv = null; events = []; }
     if (me && !me.error) {
+      unsubEmail = S.watchEmailSug(l => { emailSugs = l; if (view.name === "home" && view.tab === "todo") render(); });
+      unsubEv = S.watchEvents(l => { events = l; if (view.name === "home" && view.tab === "todo" && todoView === "cal") render(); });
       unsubShip = S.watchShip(l => { ships = l; if (view.name === "home" && view.tab === "todo") render(); });
       unsubTasks = S.watchTasks(list => { tasks = list; if (view.name === "home") render(); else if (view.name === "chat") drawMessages(lastList); });
       unsubLists = S.watchLists(l => { lists = l; if (view.name === "home") render(); });
@@ -62,6 +68,7 @@ async function boot() {
       if (new URLSearchParams(location.search).has("locate")) { history.replaceState({}, "", "./"); answerLocate(); }
       // Home-screen shortcut "Talk" (long-press the app icon on Android) opens straight into push-to-talk.
       if (new URLSearchParams(location.search).has("talk")) { history.replaceState({}, "", "./"); setTimeout(startTalk, 300); }
+      else setTimeout(talkQueueRun, 4000);
       return render();
     }
     if (me?.error) toast(friendly(me.error));
@@ -86,7 +93,7 @@ async function boot() {
 
 function render() {
   ({ setup: drawSetup, login: drawLogin, home: drawHome, chat: drawChat, newGroup: drawNewGroup,
-     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe, vis: drawVis, involve: drawInvolve }[view.name] || (() => {}))();
+     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe, vis: drawVis, involve: drawInvolve, event: drawEvent }[view.name] || (() => {}))();
   drawSide();
 }
 function go(v) { if (rec && v.name !== "chat") { rec.cancel = true; rec.mr.stop(); } if (unsubMsgs && v.name !== "chat") { unsubMsgs(); unsubMsgs = null; } view = v; render(); }
@@ -595,11 +602,26 @@ async function playVoice(el, m) {
 }
 
 // Voice notes: tap 🎤 to record, ✕ to cancel, ➤ to send. Max 3 minutes.
+// v35: one microphone stream shared by voice notes and push-to-talk. On iPhone (home-screen app) every new
+// getUserMedia asks for permission again, so the stream is kept for 3 minutes after use (or until the app goes to the
+// background); other phones release it straight away.
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+let micStream = null, micTimer = null;
+async function getMic() {
+  clearTimeout(micTimer);
+  if (micStream && micStream.getAudioTracks().some(t => t.readyState === "live")) return micStream;
+  micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  return micStream;
+}
+function dropMic() { clearTimeout(micTimer); micStream?.getTracks().forEach(t => t.stop()); micStream = null; }
+function releaseMic() { clearTimeout(micTimer); if (!IOS) return dropMic(); micTimer = setTimeout(dropMic, 3 * 60000); }
+document.addEventListener("visibilitychange", () => { if (document.hidden && !rec && !talk) dropMic(); });
+
 let rec = null;
 async function startVoice() {
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast("This phone's browser can't record here. Add the app to the home screen and try again.");
   let stream;
-  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  try { stream = await getMic(); }
   catch (e) { return toast("Microphone blocked. Allow the microphone for this app in the phone settings."); }
   const type = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4", "audio/webm"].find(t => MediaRecorder.isTypeSupported(t)) || "";
   const mr = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 24000 } : { audioBitsPerSecond: 24000 });
@@ -607,7 +629,7 @@ async function startVoice() {
   rec = { mr, stream, chunks, t0, cancel: false };
   mr.ondataavailable = e => e.data.size && chunks.push(e.data);
   mr.onstop = async () => {
-    stream.getTracks().forEach(t => t.stop());
+    releaseMic();
     clearInterval(rec?.tick);
     document.getElementById("rec")?.setAttribute("hidden", ""); document.getElementById("cmp")?.removeAttribute("hidden");
     const r = rec; rec = null;
@@ -639,10 +661,29 @@ function talkUI(html) {
   return el;
 }
 function talkClose() {
-  if (talk) { clearInterval(talk.tick); clearTimeout(talk.timer); try { talk.stream?.getTracks().forEach(t => t.stop()); talk.ac?.close(); } catch (e) {} }
+  if (talk) { clearInterval(talk.tick); clearTimeout(talk.timer); try { if (talk.mr?.state === "recording") { talk.mr.onstop = null; talk.mr.stop(); } talk.ac?.close(); } catch (e) {} if (talk.stream) releaseMic(); }
   try { speechSynthesis.cancel(); } catch (e) {}
   talk = null; document.getElementById("pttv")?.remove();
+  setTimeout(talkQueueRun, 1500); // next recording that was saved with no signal
 }
+// v35: no signal → the recording is kept on the phone and worked out (read back + 5 s) when the signal returns.
+const TALKQ = "dreemTalkQueue";
+const talkQueue = () => { try { return JSON.parse(localStorage.getItem(TALKQ) || "[]"); } catch (e) { return []; } };
+function talkSave(rec) {
+  const q = talkQueue(); q.push({ ...rec, at: Date.now() });
+  try { localStorage.setItem(TALKQ, JSON.stringify(q.slice(-10))); return true; } catch (e) { return false; }
+}
+async function talkQueueRun() {
+  if (talk || !navigator.onLine || !S.state.me) return;
+  const q = talkQueue(); if (!q.length) return;
+  const item = q.shift(); try { localStorage.setItem(TALKQ, JSON.stringify(q)); } catch (e) {}
+  talk = { rec: { dataUrl: item.dataUrl, secs: item.secs }, saved: item.at };
+  talkUI(`<div class="pt-box"><div class="pt-mic busy">${PTT_ICON}</div><div class="pt-h">Signal is back</div><div class="pt-s">Working out what you said at ${new Date(item.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}…</div><div class="pt-btns"><button class="pt-no" id="ptx">Cancel</button></div></div>`);
+  document.getElementById("ptx").onclick = talkClose;
+  try { const r = await S.voiceCommand(item.dataUrl.split(",")[1], item.mime); if (talk) talkConfirm(r); }
+  catch (e) { talkSave(item); talkClose(); }
+}
+window.addEventListener("online", () => setTimeout(talkQueueRun, 3000));
 function say(text, then) {
   let done = false; const fin = () => { if (!done) { done = true; then && then(); } };
   try {
@@ -664,9 +705,9 @@ async function startTalk() {
     <div class="pt-btns"><button class="pt-no" id="ptx">Cancel</button><button class="pt-yes" id="pts">Done</button></div></div>`);
   document.getElementById("ptx").onclick = talkClose;
   let stream;
-  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+  try { stream = await getMic(); }
   catch (e) { talkClose(); return toast("Microphone blocked. Allow the microphone for this app in the phone settings."); }
-  if (!talk) { stream.getTracks().forEach(t => t.stop()); return; }
+  if (!talk) { releaseMic(); return; }
   talk.stream = stream;
   const type = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4", "audio/webm"].find(t => MediaRecorder.isTypeSupported(t)) || "";
   const mr = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 24000 } : { audioBitsPerSecond: 24000 });
@@ -693,18 +734,20 @@ async function startTalk() {
   document.getElementById("pts").onclick = () => mr.state === "recording" && mr.stop();
   mr.onstop = async () => {
     if (!talk) return;
-    clearInterval(talk.tick); stream.getTracks().forEach(t => t.stop()); try { talk.ac?.close(); } catch (e) {}
+    clearInterval(talk.tick); releaseMic(); talk.stream = null; try { talk.ac?.close(); } catch (e) {}
     const secs = (Date.now() - t0) / 1000;
     if (talk.empty || !chunks.length || secs < 1) { say("I didn't hear anything."); talkClose(); return toast("Didn't hear anything – try again."); }
     const blob = new Blob(chunks, { type: mr.mimeType || type || "audio/webm" });
     const dataUrl = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob); });
     talk.rec = { dataUrl, secs };
+    const keep = () => { const ok = talkSave({ dataUrl, secs, mime: blob.type }); say(ok ? "No signal. I saved it and will do it when the signal is back." : "No signal, and there is no room to save it."); talkUI(`<div class="pt-box"><div class="pt-h">No signal</div><div class="pt-s">${ok ? "Saved on the phone. When the signal is back (with the app open) it will be worked out and read back to you." : "No room on the phone to keep it – try again when you have signal."}</div><div class="pt-btns"><button class="pt-yes" id="ptx">OK</button></div></div>`); document.getElementById("ptx").onclick = talkClose; if (talk) talk.timer = setTimeout(talkClose, 4000); };
+    if (!navigator.onLine) return keep();
     talkUI(`<div class="pt-box"><div class="pt-mic busy">${PTT_ICON}</div><div class="pt-h">Working it out…</div><div class="pt-btns"><button class="pt-no" id="ptx">Cancel</button></div></div>`);
     document.getElementById("ptx").onclick = talkClose;
     try {
       const r = await S.voiceCommand(dataUrl.split(",")[1], blob.type);
       if (talk) talkConfirm(r);
-    } catch (e) { if (talk) { say("Sorry, that didn't work."); talkUI(`<div class="pt-box"><div class="pt-h">That didn't work</div><div class="pt-s">${esc(friendly(e))}</div><div class="pt-btns"><button class="pt-no" id="ptx">Close</button><button class="pt-yes" id="ptr">Try again</button></div></div>`); document.getElementById("ptx").onclick = talkClose; document.getElementById("ptr").onclick = () => { talkClose(); startTalk(); }; } }
+    } catch (e) { if (!navigator.onLine || /network|fetch|unavailable|offline/i.test(String(e?.message || e))) { if (talk) keep(); return; } if (talk) { say("Sorry, that didn't work."); talkUI(`<div class="pt-box"><div class="pt-h">That didn't work</div><div class="pt-s">${esc(friendly(e))}</div><div class="pt-btns"><button class="pt-no" id="ptx">Close</button><button class="pt-yes" id="ptr">Try again</button></div></div>`); document.getElementById("ptx").onclick = talkClose; document.getElementById("ptr").onclick = () => { talkClose(); startTalk(); }; } }
   };
   mr.start(500);
 }
@@ -771,8 +814,109 @@ async function talkRun() {
   if (!bad) talk.timer = setTimeout(talkClose, 2500);
 }
 
+// ---------- calendar (v36) ----------
+// Lives inside the To-do tab (📋 List / 📅 Calendar). Shows to-dos by due date (for the person picked in the list's
+// picker; mine = mine + the ones I'm involved in) and my appointments. Week view (default) and month view.
+const calToggle = () => `<div class="chips vw"><button data-vw="list" class="${todoView === "list" ? "on" : ""}">📋 List</button><button data-vw="cal" class="${todoView === "cal" ? "on" : ""}">📅 Calendar</button></div>`;
+const wireCalToggle = m => m.querySelectorAll("[data-vw]").forEach(b => b.onclick = () => { todoView = b.dataset.vw; render(); });
+const ymd = d => d.toLocaleDateString("en-CA");
+const addDays = (s, n) => { const d = new Date(s + "T12:00:00"); d.setDate(d.getDate() + n); return ymd(d); };
+const monday = s => { const d = new Date(s + "T12:00:00"); const k = (d.getDay() + 6) % 7; d.setDate(d.getDate() - k); return ymd(d); };
+function drawCal(m) {
+  const me = S.state.me, td = S.today();
+  if (!calDay) calDay = td;
+  const mineTasks = taskScope === "mine" ? tasks.filter(t => t.assignee === me.uid || (t.involved || []).includes(me.uid))
+    : taskScope === "all" ? tasks : tasks.filter(t => t.assignee === taskScope);
+  const open = mineTasks.filter(t => t.status === "open" && t.due);
+  const evOn = d => events.filter(e => e.date === d).sort((a, b) => (a.start || "").localeCompare(b.start || ""));
+  const tdOn = d => open.filter(t => t.due === d || (d === td && t.due < td));
+  const who = u => (S.state.staff[u]?.name || "?").split(" ")[0];
+  const evLine = e => `<div class="cev" data-ev="${e.id}"><span class="ct">${e.start ? esc(e.start) + (e.end ? "–" + esc(e.end) : "") : "all day"}</span> ${esc(e.title)}${e.people.length > 1 ? `<span class="small"> · ${esc(e.people.filter(u => u !== me.uid).map(who).join(", "))}</span>` : ""}</div>`;
+  const tdLine = t => `<div class="ctd ${t.due < td ? "late" : ""}"><input type="checkbox" data-tk="${t.id}" ${S.canTick(t) ? "" : "disabled"}> ${esc(t.text)}${t.assignee !== me.uid ? `<span class="small"> · ${esc(who(t.assignee))}</span>` : ""}${t.due < td ? '<span class="small"> · overdue</span>' : ""}</div>`;
+  const dayName = d => new Date(d + "T12:00:00").toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+  let body = "", title = "";
+  if (calMode === "week") {
+    const a = monday(calDay);
+    title = `${new Date(a + "T12:00:00").toLocaleDateString([], { day: "numeric", month: "short" })} – ${new Date(addDays(a, 6) + "T12:00:00").toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" })}`;
+    for (let i = 0; i < 7; i++) {
+      const d = addDays(a, i), ev = evOn(d), tt = tdOn(d);
+      body += `<div class="cday ${d === td ? "today" : ""}"><div class="cdh"><b>${esc(dayName(d))}${d === td ? " · Today" : ""}</b><button class="mini" data-new="${d}" title="New appointment">＋</button></div>
+        ${ev.map(evLine).join("")}${tt.map(tdLine).join("")}${!ev.length && !tt.length ? '<div class="small cnone">–</div>' : ""}</div>`;
+    }
+  } else {
+    const first = calDay.slice(0, 8) + "01", a = monday(first);
+    title = new Date(first + "T12:00:00").toLocaleDateString([], { month: "long", year: "numeric" });
+    body = `<div class="cgrid">${["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(x => `<div class="cgh">${x}</div>`).join("")}`;
+    for (let i = 0; i < 42; i++) {
+      const d = addDays(a, i); if (i >= 35 && d.slice(0, 7) !== first.slice(0, 7)) break;
+      const ev = evOn(d), tt = open.filter(t => t.due === d);
+      body += `<div class="cgc ${d.slice(0, 7) !== first.slice(0, 7) ? "off" : ""} ${d === td ? "today" : ""}" data-day="${d}"><div class="cgn">${+d.slice(8)}</div>
+        ${ev.slice(0, 2).map(e => `<div class="cgi ev">${esc((e.start ? e.start + " " : "") + e.title)}</div>`).join("")}${tt.slice(0, 2).map(t => `<div class="cgi">✓ ${esc(t.text)}</div>`).join("")}${ev.length + tt.length > 4 ? `<div class="cgi more">+${ev.length + tt.length - 4}</div>` : ""}</div>`;
+    }
+    body += `</div>`;
+  }
+  const seeable = S.isOwner() ? Object.values(S.state.staff).filter(p => p.active && p.uid !== me.uid).map(p => p.uid) : Object.keys(S.state.todoSee || {}).filter(u => u !== me.uid);
+  m.innerHTML = calToggle() + (seeable.length ? `<div class="pad" style="padding-bottom:0"><select id="sc"><option value="mine">My calendar</option>${seeable.filter(u => S.state.staff[u]).sort((x, y) => S.state.staff[x].name.localeCompare(S.state.staff[y].name)).map(u => `<option value="${u}" ${taskScope === u ? "selected" : ""}>${esc(S.state.staff[u].name)}'s to-dos</option>`).join("")}</select></div>` : "")
+    + `<div class="cbar"><button class="mini" id="cp">◀</button><b>${esc(title)}</b><button class="mini" id="cn">▶</button><span style="flex:1"></span>
+      <button class="mini ${calMode === "week" ? "on" : ""}" id="cw">Week</button><button class="mini ${calMode === "month" ? "on" : ""}" id="cm">Month</button><button class="mini" id="ct">Today</button></div>`
+    + `<div class="cal">${body}</div>
+    <div class="pad"><button class="btn sec" id="ne">＋ New appointment</button><button class="btn sec" id="cl">🔗 Show this in Google / Outlook / iPhone calendar</button><div id="clb"></div></div>`;
+  wireCalToggle(m);
+  const sc = document.getElementById("sc"); if (sc) sc.onchange = () => { taskScope = sc.value; render(); };
+  document.getElementById("cp").onclick = () => { calDay = calMode === "week" ? addDays(calDay, -7) : addDays(calDay.slice(0, 8) + "01", -1).slice(0, 8) + "01"; render(); };
+  document.getElementById("cn").onclick = () => { calDay = calMode === "week" ? addDays(calDay, 7) : addDays(calDay.slice(0, 8) + "28", 7).slice(0, 8) + "01"; render(); };
+  document.getElementById("cw").onclick = () => { calMode = "week"; render(); };
+  document.getElementById("cm").onclick = () => { calMode = "month"; render(); };
+  document.getElementById("ct").onclick = () => { calDay = td; render(); };
+  document.getElementById("ne").onclick = () => push({ name: "event", tab: "todo", date: calMode === "week" && calDay >= td ? calDay : td });
+  m.querySelectorAll("[data-new]").forEach(b => b.onclick = () => push({ name: "event", tab: "todo", date: b.dataset.new }));
+  m.querySelectorAll("[data-ev]").forEach(r => r.onclick = () => push({ name: "event", tab: "todo", id: r.dataset.ev }));
+  m.querySelectorAll("[data-day]").forEach(c => c.onclick = () => { calDay = c.dataset.day; calMode = "week"; render(); });
+  m.querySelectorAll("[data-tk]").forEach(cb => cb.onchange = async () => { const t = tasks.find(x => x.id === cb.dataset.tk); try { await S.setTaskDone(t, cb.checked); } catch (e) { toast(friendly(e)); cb.checked = !cb.checked; } });
+  document.getElementById("cl").onclick = async ev => {
+    ev.target.disabled = true;
+    try {
+      const r = await S.calLink(); if (!r.ok) throw new Error(r.error || "Could not make the link");
+      const web = r.url.replace(/^https:/, "webcal:");
+      document.getElementById("clb").innerHTML = `<div class="calink"><div class="small">Your private calendar link (don't share it – anyone with it can see your to-dos and appointments):</div>
+        <input readonly value="${esc(r.url)}" onclick="this.select()"><button class="mini" id="clc">Copy</button>
+        <div class="small"><b>iPhone:</b> <a href="${esc(web)}">tap here</a> › Subscribe.<br><b>Google Calendar</b> (on a computer): Other calendars ＋ › From URL › paste › Add calendar.<br><b>Outlook:</b> Add calendar › Subscribe from web › paste › Import.<br>It updates by itself (Google can take a few hours).</div></div>`;
+      document.getElementById("clc").onclick = () => navigator.clipboard?.writeText(r.url).then(() => toast("Link copied"), () => toast("Select the link and copy it"));
+    } catch (e) { toast(friendly(e)); ev.target.disabled = false; }
+  };
+}
+function drawEvent() {
+  const me = S.state.me, e = view.id ? events.find(x => x.id === view.id) : null;
+  if (view.id && !e) { history.back(); return; }
+  const mine = !e || e.owner === me.uid || S.isOwner();
+  const people = Object.values(S.state.staff).filter(p => p && p.active && p.uid !== me.uid).sort((a, b) => a.name.localeCompare(b.name));
+  const inp = 'style="width:100%;padding:10px;font:inherit;border:1px solid #ccc;border-radius:8px"';
+  h(`<header><button id="bk">←</button><h1>${e ? "Appointment" : "New appointment"}</h1></header><main class="pad">
+    <label>What</label><input id="et" ${inp} value="${esc(e?.title || "")}" placeholder="e.g. Meeting with Simon, delivery from Kaap Agri" ${mine ? "" : "disabled"}>
+    <label>Date</label><input id="ed" type="date" ${inp} value="${esc(e?.date || view.date || S.today())}" ${mine ? "" : "disabled"}>
+    <div style="display:flex;gap:8px"><div style="flex:1"><label>From (empty = all day)</label><input id="es" type="time" ${inp} value="${esc(e?.start || "")}" ${mine ? "" : "disabled"}></div>
+    <div style="flex:1"><label>Until</label><input id="ee" type="time" ${inp} value="${esc(e?.end || "")}" ${mine ? "" : "disabled"}></div></div>
+    <label>With (they see it in their calendar and get told)</label><div class="invl" id="ep">${people.map(p => `<label class="chk"><input type="checkbox" value="${p.uid}" ${(e?.people || []).includes(p.uid) ? "checked" : ""} ${mine ? "" : "disabled"}>${esc(p.name)}</label>`).join("")}</div>
+    <label>Note</label><textarea id="en" rows="3" ${inp} ${mine ? "" : "disabled"}>${esc(e?.note || "")}</textarea>
+    ${e && !mine ? `<div class="small">Made by ${esc(S.state.staff[e.owner]?.name || "?")} – only they can change it.</div>` : ""}
+    ${mine ? `<button class="btn" id="go">Save</button>${e ? '<button class="btn sec" id="del">🗑 Delete</button>' : ""}` : ""}<div class="err" id="e"></div></main>`);
+  document.getElementById("bk").onclick = () => history.back();
+  if (!mine) return;
+  document.getElementById("go").onclick = async ev => {
+    ev.target.disabled = true;
+    try {
+      await S.saveEvent(e?.id, { title: document.getElementById("et").value, date: document.getElementById("ed").value, start: document.getElementById("es").value, end: document.getElementById("ee").value,
+        people: [...document.querySelectorAll("#ep input:checked")].map(i => i.value), note: document.getElementById("en").value });
+      toast("Saved"); calDay = document.getElementById("ed").value; history.back();
+    } catch (er) { document.getElementById("e").textContent = friendly(er); ev.target.disabled = false; }
+  };
+  const del = document.getElementById("del");
+  if (del) del.onclick = async () => { if (!confirm("Delete this appointment?")) return; try { await S.deleteEvent(e.id); toast("Deleted"); history.back(); } catch (er) { toast(friendly(er)); } };
+}
+
 // ---------- to-do list ----------
 function drawTodo(m) {
+  if (todoView === "cal") return drawCal(m);
   if (listSel === "ship" && ships) return drawShip(m);
   if (listSel === "ship") listSel = "all";
   const me = S.state.me, td = S.today(), own = S.isOwner();
@@ -807,14 +951,19 @@ function drawTodo(m) {
     const late = t.status === "open" && t.due < td, who = S.state.staff[t.assignee]?.name || "", by = S.state.staff[t.createdBy]?.name || "";
     const inv = (t.involved || []).map(u => u === me.uid ? "you" : (S.state.staff[u]?.name || "?").split(" ")[0]);
     return `<div class="check task ${late ? "late" : ""} ${t.status}"><input type="checkbox" data-tk="${t.id}" ${t.status === "done" ? "checked" : ""} ${S.canTick(t) ? "" : 'disabled title="Only the responsible person can tick this off"'}>
-      <div style="flex:1"><div>${esc(t.text)}</div><div class="small">${t.listId && listSel === "all" ? `<span class="tag" style="margin:0 4px 0 0">${esc(listName(t.listId))}</span>` : ""}${t.due === td ? "Today" : late ? "Overdue · " + esc(t.due) : esc(t.due)}${t.assignee !== me.uid ? " · for " + esc(who) : ""}${t.createdBy !== me.uid ? " · from " + esc(by) : ""}${inv.length ? " · with " + esc(inv.join(", ")) : ""}${t.status === "open" && t.createdBy !== t.assignee ? (t.ackAt ? ' · <span class="seen">✓ seen</span>' : ' · <span class="unseen">not seen yet</span>') : ""}</div></div>
+      <div style="flex:1"><div>${esc(t.text)}</div><div class="small">${t.listId && listSel === "all" ? `<span class="tag" style="margin:0 4px 0 0">${esc(listName(t.listId))}</span>` : ""}${t.due === td ? "Today" : late ? "Overdue · " + esc(t.due) : esc(t.due)}${t.assignee !== me.uid ? " · for " + esc(who) : ""}${t.createdBy !== me.uid ? " · from " + esc(by) : ""}${inv.length ? " · with " + esc(inv.join(", ")) : ""}${t.emailLink ? ` · <a href="${esc(t.emailLink)}" target="_blank" rel="noopener">📧 email</a>` : ""}${t.status === "open" && t.createdBy !== t.assignee ? (t.ackAt ? ' · <span class="seen">✓ seen</span>' : ' · <span class="unseen">not seen yet</span>') : ""}</div></div>
       ${t.status === "open" && t.assignee === me.uid && t.createdBy !== me.uid && !t.ackAt ? `<button class="mini" data-ack="${t.id}">Got it</button>` : ""}
       ${(t.people || []).some(u => u !== me.uid) ? `<button class="mini rpl" data-rpl="${t.id}" title="Reply about this to-do">💬</button>` : ""}
       ${t.status === "open" && S.canTick(t) && !t.private ? `<button class="mini rpl" data-inv="${t.id}" title="Who else is involved">👥</button>` : ""}
       ${showPf && t.status === "open" ? `<div class="pfbox ${t.pfCheck ? "chk" : ""}">${t.pfCheck ? '<span class="small">AI:</span>' : ""}<select data-pf="${t.id}" title="Portfolio">${S.PORTFOLIOS.map(([k, l]) => `<option value="${k}" ${pfOf(t) === k ? "selected" : ""}>${l}</option>`).join("")}</select>${t.pfCheck ? `<button class="mini" data-pfok="${t.id}" title="Yes, this portfolio">✓</button>` : ""}</div>` : ""}</div>`;
   };
   const nm = u => S.state.staff[u]?.name || "?";
-  m.innerHTML = (seeable.length ? `<div class="pad" style="padding-bottom:0"><select id="sc"><option value="mine">My to-do list</option>${seeable.map(u => `<option value="${u}" ${taskScope === u ? "selected" : ""}>${esc(nm(u))}'s to-dos</option>`).join("")}<option value="all" ${taskScope === "all" ? "selected" : ""}>Everyone I can see</option></select></div>` : "") +
+  // v36: suggestions from the owner's email, waiting to be confirmed.
+  const mail = showPf && emailSugs.length ? `<div class="sect">📧 From your email – check these (${emailSugs.length})</div>` + emailSugs.slice(0, 30).map(s => `<div class="esug">
+      <div class="es-t">${esc(s.text)}</div>
+      <div class="small">${esc(String(s.from || "").replace(/<.*>/, "").trim())} · “${esc(s.subject || "")}”${s.due ? " · by " + esc(s.due) : ""} · ${esc(S.portfolioName(s.portfolio))}${s.link ? ` · <a href="${esc(s.link)}" target="_blank" rel="noopener">open email</a>` : ""}</div>
+      <div class="es-b"><button class="mini" data-esa="${s.id}">✓ Add</button><button class="mini" data-esc="${s.id}">✏️ Change</button><button class="mini no" data-esn="${s.id}">✗ No</button></div></div>`).join("") : "";
+  m.innerHTML = calToggle() + mail + (seeable.length ? `<div class="pad" style="padding-bottom:0"><select id="sc"><option value="mine">My to-do list</option>${seeable.map(u => `<option value="${u}" ${taskScope === u ? "selected" : ""}>${esc(nm(u))}'s to-dos</option>`).join("")}<option value="all" ${taskScope === "all" ? "selected" : ""}>Everyone I can see</option></select></div>` : "") +
     (showPf ? `<div class="chips pfc"><button data-pfs="all" class="${pfSel === "all" ? "on" : ""}">All</button>${S.PORTFOLIOS.map(([k, l]) => `<button data-pfs="${k}" class="${pfSel === k ? "on" : ""}">${k === "personal" ? "🔒 " : ""}${l}</button>`).join("")}${toCheck ? `<button data-pfs="check" class="${pfSel === "check" ? "on" : ""} chk">To check (${toCheck})</button>` : ""}</div>` : "") +
     `<div class="chips"><button data-ls="all" class="${listSel === "all" ? "on" : ""}">All</button>${lists.map(l => `<button data-ls="${l.id}" class="${listSel === l.id ? "on" : ""}">${esc(l.name)}</button>`).join("")}<button data-ls="none" class="${listSel === "none" ? "on" : ""}">No list</button>${shipChip()}${S.canCreateGroups() ? `<button id="nl">＋ New list</button>` : ""}</div>` +
     `<div class="pad" style="padding-bottom:4px;padding-top:4px"><button class="btn sec" id="nt" style="margin-top:6px">＋ New to-do</button></div>` +
@@ -823,6 +972,11 @@ function drawTodo(m) {
     (done.length ? `<div class="sect">Done</div>` + done.map(row).join("") : "");
   const sc = document.getElementById("sc"); if (sc) sc.onchange = () => { taskScope = sc.value; render(); };
   m.querySelectorAll("[data-pfs]").forEach(b => b.onclick = () => { pfSel = b.dataset.pfs; render(); });
+  wireCalToggle(m);
+  const sugOf = id => emailSugs.find(x => x.id === id);
+  m.querySelectorAll("[data-esa]").forEach(b => b.onclick = async () => { b.disabled = true; try { await S.addEmailSug(sugOf(b.dataset.esa)); toast("Added to your to-do list"); } catch (e) { toast(friendly(e)); b.disabled = false; } });
+  m.querySelectorAll("[data-esn]").forEach(b => b.onclick = async () => { try { await S.closeEmailSug(sugOf(b.dataset.esn), "no"); } catch (e) { toast(friendly(e)); } });
+  m.querySelectorAll("[data-esc]").forEach(b => b.onclick = () => { const s = sugOf(b.dataset.esc); push({ name: "newTask", tab: "todo", text: s.text, due: s.due || "", portfolio: s.portfolio || "", emailSugId: s.id }); });
   m.querySelectorAll("[data-rpl]").forEach(b => b.onclick = () => replyToTask(tasks.find(x => x.id === b.dataset.rpl)));
   m.querySelectorAll("[data-inv]").forEach(b => b.onclick = () => push({ name: "involve", taskId: b.dataset.inv, tab: "todo" }));
   m.querySelectorAll("[data-pf]").forEach(sel => sel.onchange = async () => {
@@ -890,7 +1044,9 @@ function drawNewTask() {
   document.getElementById("bk").onclick = () => history.back();
   document.getElementById("go").onclick = async ev => {
     ev.target.disabled = true;
-    try { await S.createTask({ chat, msgId: view.msgId, text: document.getElementById("tt").value, assignee: document.getElementById("ta").value, due: document.getElementById("td").value, listId: document.getElementById("tl").value, portfolio: document.getElementById("tp")?.value || "", involved: [...document.querySelectorAll("#ti input:checked")].map(i => i.value) }); if (view.sgId) S.dismissSuggestion({ id: view.sgId }).catch(() => {}); toast("Added to the to-do list"); history.back(); }
+    const sug = view.emailSugId && emailSugs.find(x => x.id === view.emailSugId);
+    const f = { text: document.getElementById("tt").value, assignee: document.getElementById("ta").value, due: document.getElementById("td").value, listId: document.getElementById("tl").value, portfolio: document.getElementById("tp")?.value || "", involved: [...document.querySelectorAll("#ti input:checked")].map(i => i.value) };
+    try { if (sug) await S.addEmailSug(sug, f); else await S.createTask({ chat, msgId: view.msgId, ...f }); if (view.sgId) S.dismissSuggestion({ id: view.sgId }).catch(() => {}); toast("Added to the to-do list"); history.back(); }
     catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
   };
 }
