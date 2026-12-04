@@ -361,7 +361,7 @@ export async function setInvolved(t, involved) {
   await updateDoc(doc(db, "orgs", ORG_ID, "tasks", t.id), { involved: inv, people: [...new Set([t.createdBy, t.assignee, ...inv])] });
   if (added.length) callApi("taskPush", { taskId: t.id, only: added }).catch(() => {});
 }
-export async function createTask({ chat, msgId, text, assignee, due, listId, portfolio, involved }) {
+export async function createTask({ chat, msgId, text, assignee, due, listId, portfolio, involved, email }) {
   const uid = state.user.uid;
   text = text.trim(); if (!text) throw new Error("Write what needs to be done.");
   const b = writeBatch(db);
@@ -373,7 +373,8 @@ export async function createTask({ chat, msgId, text, assignee, due, listId, por
   b.set(ref, {
     text: text.slice(0, 500), assignee, createdBy: uid, people: [...new Set([uid, assignee, ...inv])], involved: inv,
     due: due || today(), status: "open", chatId: chat?.id || null, msgId: msgId || null, listId: listId || null,
-    portfolio: pf, private: pf === "personal",
+    portfolio: pf, private: pf === "personal" || (!!email && assignee === uid),
+    ...(email ? { source: "email", emailLink: String(email.link || "").slice(0, 300), emailSubject: String(email.subject || "").slice(0, 200) } : {}),
     companyId, siteId: null, block: null,
     createdAt: serverTimestamp(), doneAt: null
   });
@@ -492,6 +493,46 @@ export async function saveNote(id, { text, remindAt, keep }) {
   else await setDoc(doc(collection(db, "orgs", ORG_ID, "notes")), { ...data, owner: state.user.uid, createdAt: serverTimestamp() });
 }
 export const deleteNote = id => deleteDoc(doc(db, "orgs", ORG_ID, "notes", id));
+
+// v36: to-do suggestions from the owner's email (written by the server from the hub installer's Gmail reader).
+export function watchEmailSug(cb) {
+  if (!isOwner()) { cb([]); return () => {}; }
+  return onSnapshot(query(collection(db, "orgs", ORG_ID, "emailSug"), where("owner", "==", state.user.uid), where("status", "==", "open")),
+    snap => cb(snap.docs.map(d => ({ id: d.id, ...d.data(TS) })).sort((a, b) => tsMs(b.createdAt) - tsMs(a.createdAt))), () => cb([]));
+}
+export const closeEmailSug = (s, status, taskId) => updateDoc(doc(db, "orgs", ORG_ID, "emailSug", s.id), { status, doneAt: serverTimestamp(), taskId: taskId || null });
+export async function addEmailSug(s, over = {}) {
+  const id = await createTask({ chat: null, text: over.text || s.text, assignee: over.assignee || state.user.uid, due: over.due || s.due || "", listId: over.listId || "",
+    portfolio: over.portfolio || s.portfolio || "", involved: over.involved || [], email: { link: s.link, subject: s.subject } });
+  await closeEmailSug(s, "added", id);
+  return id;
+}
+
+// v36: calendar appointments. events/{id}: title, date (YYYY-MM-DD), start/end ("HH:MM" or ""), owner (who made it),
+// people (who it is for, incl. the owner), note. To-dos with a due date show on the calendar too.
+export function watchEvents(cb) {
+  return onSnapshot(query(collection(db, "orgs", ORG_ID, "events"), where("people", "array-contains", state.user.uid)),
+    snap => cb(snap.docs.map(d => ({ id: d.id, ...d.data(TS) }))), () => cb([]));
+}
+export async function saveEvent(id, { title, date, start, end, people, note }) {
+  title = String(title || "").trim(); if (!title) throw new Error("Give the appointment a name.");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || "")) throw new Error("Choose a date.");
+  const uid = state.user.uid;
+  const data = { title: title.slice(0, 200), date, start: start || "", end: (start && end) || "", note: String(note || "").slice(0, 2000), updatedAt: serverTimestamp() };
+  if (id) {
+    const cur = (await getDoc(doc(db, "orgs", ORG_ID, "events", id))).data() || {};
+    data.people = [...new Set([cur.owner || uid, ...(people || [])])];
+    await updateDoc(doc(db, "orgs", ORG_ID, "events", id), data);
+    return id;
+  }
+  const ref = doc(collection(db, "orgs", ORG_ID, "events"));
+  await setDoc(ref, { ...data, owner: uid, people: [...new Set([uid, ...(people || [])])], companyId: state.me.companyIds?.[0] || null, createdAt: serverTimestamp() });
+  if ((people || []).some(u => u !== uid)) callApi("eventPush", { eventId: ref.id }).catch(() => {});
+  return ref.id;
+}
+export const deleteEvent = id => deleteDoc(doc(db, "orgs", ORG_ID, "events", id));
+// Private link for Google / Outlook / iPhone calendar (server makes one per person).
+export const calLink = () => callApi("calLink", {});
 
 // v33: push-to-talk. The server (AI) turns one spoken command into actions; the app reads them back and runs them.
 export const voiceCommand = (audio, mime) => callApi("voiceCommand", { audio, mime });
