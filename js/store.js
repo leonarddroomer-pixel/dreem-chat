@@ -493,6 +493,23 @@ export async function saveNote(id, { text, remindAt, keep }) {
 }
 export const deleteNote = id => deleteDoc(doc(db, "orgs", ORG_ID, "notes", id));
 
+// v33: push-to-talk. The server (AI) turns one spoken command into actions; the app reads them back and runs them.
+export const voiceCommand = (audio, mime) => callApi("voiceCommand", { audio, mime });
+// A message from push-to-talk: the recording as a voice note, with the clean message text as its transcript
+// (vc: true tells the server not to transcribe it again or suggest a to-do from it).
+export function sendVoiceCmd(chat, dataUrl, seconds, text) {
+  if (!dataUrl || dataUrl.length > MAX_VOICE_CHARS) throw new Error("That recording is too long. Keep it under 3 minutes.");
+  const uid = state.user.uid;
+  const b = writeBatch(db);
+  const ref = doc(collection(db, "orgs", ORG_ID, "chats", chat.id, "messages"));
+  b.set(ref, {
+    from: uid, type: "voice", audio: dataUrl, seconds: Math.round(seconds), text: "", transcript: String(text || "").slice(0, 4000), vc: true, at: serverTimestamp(),
+    companyId: chat.companyId || null, siteId: chat.siteId || null
+  });
+  b.update(doc(db, "orgs", ORG_ID, "chats", chat.id), { lastText: ("🎤 " + (text || "Voice note")).slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
+  return b.commit().then(() => { emit({ type: "sent" }); notifyServer(chat.id, ref.id); });
+}
+
 // ---------- server (push notifications, AI to-do suggestions, PIN reset) ----------
 export async function callApi(action, data = {}) {
   if (!state.user) throw new Error("Not signed in");
