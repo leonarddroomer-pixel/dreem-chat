@@ -351,7 +351,17 @@ export async function createList(name, companyId) {
   return ref.id;
 }
 export const setTaskList = (task, listId) => updateDoc(doc(db, "orgs", ORG_ID, "tasks", task.id), { listId: listId || null });
-export async function createTask({ chat, msgId, text, assignee, due, listId, portfolio }) {
+// v32: one responsible person (assignee) per to-do, plus optional "involved" people who see it, get told and can reply,
+// but only the responsible person, the person who made it, or the owner can tick it off.
+export const canTick = t => !!(t && state.user && (isOwner() || t.assignee === state.user.uid || t.createdBy === state.user.uid));
+export async function setInvolved(t, involved) {
+  if (!canTick(t)) throw new Error("Only the responsible person or the person who made it can change this.");
+  const inv = [...new Set(involved)].filter(u => u && u !== t.assignee);
+  const added = inv.filter(u => !(t.involved || []).includes(u));
+  await updateDoc(doc(db, "orgs", ORG_ID, "tasks", t.id), { involved: inv, people: [...new Set([t.createdBy, t.assignee, ...inv])] });
+  if (added.length) callApi("taskPush", { taskId: t.id, only: added }).catch(() => {});
+}
+export async function createTask({ chat, msgId, text, assignee, due, listId, portfolio, involved }) {
   const uid = state.user.uid;
   text = text.trim(); if (!text) throw new Error("Write what needs to be done.");
   const b = writeBatch(db);
@@ -359,8 +369,9 @@ export async function createTask({ chat, msgId, text, assignee, due, listId, por
   const companyId = chat?.companyId || state.me.companyIds?.[0] || null;
   // Personal only for a to-do you make for yourself; it is private.
   const pf = portfolio === "personal" && assignee !== uid ? "other" : (portfolio || portfolioFor(companyId));
+  const inv = [...new Set(involved || [])].filter(u => u && u !== assignee);
   b.set(ref, {
-    text: text.slice(0, 500), assignee, createdBy: uid, people: [...new Set([uid, assignee])],
+    text: text.slice(0, 500), assignee, createdBy: uid, people: [...new Set([uid, assignee, ...inv])], involved: inv,
     due: due || today(), status: "open", chatId: chat?.id || null, msgId: msgId || null, listId: listId || null,
     portfolio: pf, private: pf === "personal",
     companyId, siteId: null, block: null,
@@ -369,7 +380,8 @@ export async function createTask({ chat, msgId, text, assignee, due, listId, por
   let mref = null;
   if (chat) {
     const who = assignee === uid ? "me" : (state.staff[assignee]?.name || "");
-    const line = `📌 To-do for ${who}: ${text}` + (due && due !== today() ? ` (by ${due})` : " (today)");
+    const withWho = inv.length ? ` (with ${inv.map(u => u === uid ? "me" : (state.staff[u]?.name || "").split(" ")[0]).join(", ")})` : "";
+    const line = `📌 To-do for ${who}${withWho}: ${text}` + (due && due !== today() ? ` (by ${due})` : " (today)");
     mref = doc(collection(db, "orgs", ORG_ID, "chats", chat.id, "messages"));
     b.set(mref, { from: uid, type: "text", text: line.slice(0, 4000), at: serverTimestamp(), companyId: chat.companyId || null, siteId: null, taskId: ref.id });
     b.update(doc(db, "orgs", ORG_ID, "chats", chat.id), { lastText: line.slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
@@ -378,7 +390,7 @@ export async function createTask({ chat, msgId, text, assignee, due, listId, por
   // Tell the person: through the chat (push to its members), or directly if the to-do was made outside a chat.
   if (chat) notifyServer(chat.id, mref.id);
   // Someone outside the chat (or no chat at all): push straight to them.
-  if (assignee !== uid && (!chat || !chat.members.includes(assignee))) callApi("taskPush", { taskId: ref.id }).catch(() => {});
+  if ([assignee, ...inv].some(u => u !== uid && (!chat || !chat.members.includes(u)))) callApi("taskPush", { taskId: ref.id }).catch(() => {});
   return ref.id;
 }
 // The person it is for taps "Got it" so the sender knows it has been seen.
