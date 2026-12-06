@@ -58,6 +58,7 @@ async function boot() {
     if (unsubEmail) { unsubEmail(); unsubEmail = null; emailSugs = []; }
     if (unsubEv) { unsubEv(); unsubEv = null; events = []; }
     if (unsubPlan) { unsubPlan(); unsubPlan = null; plan = { farms: [], teams: [], types: [], perms: {} }; }
+    if (unsubPJ) { unsubPJ(); unsubPJ = null; pjFarm = null; pjobs = []; pBlkFarm = null; pBlocks = []; }
     if (me && !me.error) {
       unsubEmail = S.watchEmailSug(l => { emailSugs = l; if (view.name === "home" && view.tab === "todo") render(); });
       unsubPlan = S.watchPlanSetup(x => { const was = S.planOn(plan); plan = x; if (view.name === "home" && (view.tab === "plan" || was !== S.planOn(plan))) render(); else if (view.name.startsWith("plan") && !planDirty) render(); });
@@ -101,7 +102,7 @@ function render() {
   const key = [view.name, view.tab || "", view.id || "", todoView].join("|");
   const keepTop = key === lastKey ? (document.getElementById("m")?.scrollTop || 0) : 0;
   ({ setup: drawSetup, login: drawLogin, home: drawHome, chat: drawChat, newGroup: drawNewGroup,
-     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe, vis: drawVis, involve: drawInvolve, event: drawEvent, vocab: drawVocab, repeats: drawRepeats, report: drawReport, planTeams: drawPlanTeams, planTypes: drawPlanTypes, planBlocks: drawPlanBlocks, planPerms: drawPlanPerms }[view.name] || (() => {}))();
+     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe, vis: drawVis, involve: drawInvolve, event: drawEvent, vocab: drawVocab, repeats: drawRepeats, report: drawReport, planTeams: drawPlanTeams, planTypes: drawPlanTypes, planBlocks: drawPlanBlocks, planPerms: drawPlanPerms, planJob: drawPlanJob, planAdd: drawPlanAdd }[view.name] || (() => {}))();
   if (keepTop) { const m2 = document.getElementById("m"); if (m2) m2.scrollTop = keepTop; }
   lastKey = key;
   drawSide();
@@ -1689,28 +1690,241 @@ function printReport(r) {
 const curFarm = () => plan.farms.find(f => f.id === planFarm) || plan.farms[0] || null;
 const farmPick = () => plan.farms.length > 1 ? `<select id="pfm" style="margin-left:8px">${plan.farms.map(f => `<option value="${f.id}" ${f.id === curFarm()?.id ? "selected" : ""}>${esc(f.name)}</option>`).join("")}<option value="">All farms</option></select>` : "";
 function wireFarmPick() { const e = document.getElementById("pfm"); if (e) e.onchange = () => { planFarm = e.value; render(); }; }
+let planSub = "week", planWeek = 0, pjobs = [], unsubPJ = null, pjFarm = null, pBlocks = [], pBlkFarm = null, planTeamSel = "mine", pjDraft = null;
+function ensurePlanData(f) {
+  if (pjFarm !== f.id) {
+    if (unsubPJ) unsubPJ();
+    pjFarm = f.id; pjobs = [];
+    unsubPJ = S.watchPlanJobs(f.id, l => { pjobs = l; if (view.name === "home" && view.tab === "plan" && !planDirty) render(); });
+  }
+  if (pBlkFarm !== f.id) { pBlkFarm = f.id; S.planBlocks(f.id).then(b => { pBlocks = b; if (view.name === "home" && view.tab === "plan") render(); }).catch(() => {}); }
+}
+const typeOf = id => plan.types.find(t => t.id === id);
+const teamOf = (f, id) => plan.teams.find(t => t.farmId === f.id && t.id === id);
+function jobName(j) {
+  const t = typeOf(j.type), where = j.allBlocks ? "All blocks" : (j.blocks || []).join(", ");
+  return esc(j.title || [t?.label, where].filter(Boolean).join(" · "));
+}
+function estText(j, f, r) {
+  const e = S.planEstimate(j, plan, pBlocks, f);
+  if (!e) return "";
+  if (!e.days) return r.history ? `≈ ${Math.round(e.mh)} man-hours` : "";
+  const d = e.days < 0.75 ? (e.hours <= 5 ? "half a day" : "about 1 day") : `about ${Math.round(e.days * 2) / 2} day${e.days >= 1.25 ? "s" : ""}`;
+  return r.history ? `≈ ${Math.round(e.mh)} MH (${e.target} MH/ha × ${e.ha.toFixed(2)} ha) ÷ ${e.ppl} people ÷ ${e.hpd} h = ${d}` : `Should take ${d}`;
+}
+const PROG = ["Not yet", "¼", "½", "¾", "Done"];
+function weekDates(f) {
+  const t = new Date(S.today() + "T12:00:00"); t.setDate(t.getDate() - ((t.getDay() + 6) % 7) + planWeek * 7);
+  const out = []; for (let i = 0; i < (f.saturday ? 6 : 5); i++) { const d = new Date(t); d.setDate(t.getDate() + i); out.push(d.toLocaleDateString("en-CA")); }
+  return out;
+}
+const dayLabel = d => new Date(d + "T12:00:00").toLocaleDateString("en-ZA", { weekday: "short", day: "numeric", month: "short" });
+
 function drawPlan(m) {
   const f = curFarm();
   if (!f) {
     m.innerHTML = `<div class="pad"><h2 style="margin:0 0 6px">Planner</h2><div class="small">The planner has not been set up yet.${S.isOwner() ? " Claude loads the farm, teams, blocks and job types for you." : " Ask the owner to set it up."}</div></div>`;
     return;
   }
-  const r = S.planRights(plan, f.id), teams = plan.teams.filter(t => t.farmId === f.id && t.active !== false);
+  ensurePlanData(f);
+  const r = S.planRights(plan, f.id);
+  const subs = [["week", "My week"], ["list", "Job list"], ["setup", "Setup"]];
+  m.innerHTML = `<div class="pad" style="padding-bottom:0"><div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px"><h2 style="margin:0">Planner</h2>${farmPick() || `<span class="small" style="margin-left:8px">${esc(f.name)}</span>`}</div></div>
+    <div class="chips">${subs.map(([k, l]) => `<button data-ps="${k}" class="${planSub === k ? "on" : ""}">${l}</button>`).join("")}</div><div id="pbody"></div>`;
+  wireFarmPick();
+  m.querySelectorAll("[data-ps]").forEach(b => b.onclick = () => { planSub = b.dataset.ps; render(); });
+  const pb = document.getElementById("pbody");
+  if (planSub === "week") drawPlanWeek(pb, f, r);
+  else if (planSub === "list") drawPlanList(pb, f, r);
+  else drawPlanSetup(pb, f, r);
+}
+
+function drawPlanSetup(pb, f, r) {
+  const teams = plan.teams.filter(t => t.farmId === f.id && t.active !== false);
   const types = plan.types.filter(t => t.plan), withT = types.filter(t => t.target);
-  m.innerHTML = `<div class="pad"><div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px"><h2 style="margin:0">Planner</h2>${farmPick() || `<span class="small" style="margin-left:8px">${esc(f.name)}</span>`}</div>
-    <div style="margin-top:10px;background:#eef6f0;border-radius:10px;padding:10px 12px;font-size:14px"><b>Coming next:</b> the job list (say or type jobs on the drive-around), the supervisor's "My week" and the week planner with teams × days. First, the setup below.</div>
-    <div class="small" style="margin:12px 0 6px">${f.hoursPerDay || 9} h working day · Saturday ${f.saturday ? "used when work rolls over" : "off"}</div>
+  pb.innerHTML = `<div class="pad"><div class="small" style="margin-bottom:6px">${f.hoursPerDay || 9} h working day · Saturday ${f.saturday ? "used when work rolls over" : "off"}</div>
     <button class="btn sec" id="pt1">👥 Teams (${teams.length})</button>
     <button class="btn sec" id="pt2">🏷 Job types and targets (${types.length} · ${withT.length} with a target)</button>
     <button class="btn sec" id="pt3">🌳 Blocks</button>
     ${S.isOwner() ? `<button class="btn sec" id="pt4">🔐 Who may do what</button>` : ""}
     <div class="small" style="margin-top:10px">Your rights here: ${S.PLAN_RIGHTS.filter(([k]) => r[k]).map(([, l]) => l).join(", ") || "none"}${r.teams === "all" ? " · all teams" : r.teams?.length ? " · " + r.teams.length + " team(s)" : ""}.</div></div>`;
-  wireFarmPick();
   document.getElementById("pt1").onclick = () => push({ name: "planTeams", tab: "plan" });
   document.getElementById("pt2").onclick = () => push({ name: "planTypes", tab: "plan" });
   document.getElementById("pt3").onclick = () => push({ name: "planBlocks", tab: "plan" });
   const p4 = document.getElementById("pt4"); if (p4) p4.onclick = () => push({ name: "planPerms", tab: "plan" });
 }
+
+function jobCard(j, f, r, opts = {}) {
+  const tm = teamOf(f, j.team), canTick = r.tick && (r.teams === "all" || (r.teams || []).includes(j.team));
+  const est = estText(j, f, r), named = (j.named || []).map(u => S.state.staff[u]?.name?.split(" ")[0]).filter(Boolean).join(", ");
+  const sub = [tm?.name, j.people ? j.people + " people" : "", named, opts.note].filter(Boolean).join(" · ");
+  return `<div class="pjob" style="background:#fff;border:1px solid #e1e7e2;border-radius:12px;padding:10px 12px;margin:0 12px 8px;${j.status === "done" ? "opacity:.6" : ""}">
+    <div ${r.plan ? `data-pj="${j.id}" style="cursor:pointer"` : ""}><div style="font-weight:700">${jobName(j)}</div>
+    ${sub ? `<div class="small">${esc(sub)}</div>` : ""}${est ? `<div class="small" style="color:#33433a">${esc(est)}</div>` : ""}</div>
+    ${canTick ? `<div role="group" aria-label="How far" style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin-top:8px">${PROG.map((l, i) => `<button class="mini" data-pp="${j.id}" data-v="${i}" style="height:38px;${(j.progress || 0) === i ? (i === 4 ? "background:#1f6b3f;color:#fff;border-color:#1f6b3f" : "background:#e3f1e6;border-color:#1f6b3f;font-weight:700") : ""}">${l}</button>`).join("")}</div>`
+      : (j.progress ? `<div class="small" style="margin-top:4px">${PROG[j.progress]}</div>` : "")}</div>`;
+}
+function wireJobs(root) {
+  root.querySelectorAll("[data-pj]").forEach(e => e.onclick = () => push({ name: "planJob", tab: "plan", jobId: e.dataset.pj }));
+  root.querySelectorAll("[data-pp]").forEach(b => b.onclick = async () => {
+    const j = pjobs.find(x => x.id === b.dataset.pp); if (!j) return;
+    try { await S.setPlanProgress(j, +b.dataset.v); } catch (e) { toast(friendly(e)); }
+  });
+}
+
+function drawPlanWeek(pb, f, r) {
+  const today = S.today(), days = weekDates(f);
+  const all = plan.teams.filter(t => t.farmId === f.id && t.active !== false);
+  const mine = r.teams === "all" ? all : all.filter(t => (r.teams || []).includes(t.id));
+  const shown = planTeamSel === "mine" ? mine.map(t => t.id) : [planTeamSel];
+  const inTeams = j => shown.includes(j.team) || (!j.team && planTeamSel === "mine" && r.teams === "all");
+  const jobs = pjobs.filter(inTeams);
+  const onDay = d => jobs.filter(j => !j.anytime && S.planDays(j, f).includes(d));
+  // Not finished and past its last day: shows on today ("rolled on") until ticked Done.
+  const late = jobs.filter(j => j.status !== "done" && !j.anytime && j.day && (S.planDays(j, f).slice(-1)[0] || j.day) < today);
+  const any = jobs.filter(j => j.anytime && j.status !== "done");
+  let html = `<div class="pad" style="display:flex;align-items:center;gap:8px;padding-bottom:6px">
+      <button class="mini" id="pwp" aria-label="Previous week">‹</button><b style="flex:1;text-align:center">${dayLabel(days[0])} – ${dayLabel(days[days.length - 1])}</b><button class="mini" id="pwn" aria-label="Next week">›</button></div>
+    <div class="pad" style="padding-top:0"><select id="pts" aria-label="Team"><option value="mine">${r.teams === "all" ? "All teams" : "My teams"}</option>${mine.map(t => `<option value="${t.id}" ${planTeamSel === t.id ? "selected" : ""}>${esc(t.name)}</option>`).join("")}</select></div>`;
+  for (const d of days) {
+    const list = onDay(d), isT = d === today, extra = isT ? late.filter(j => !list.includes(j)) : [];
+    if (!list.length && !extra.length && !isT) continue;
+    html += `<div class="sect">${dayLabel(d)}${isT ? " · today" : ""}</div>`;
+    html += list.map(j => jobCard(j, f, r)).join("") + extra.map(j => jobCard(j, f, r, { note: "rolled on – not finished" })).join("");
+    if (!list.length && !extra.length) html += `<div class="pad small">Nothing planned today.</div>`;
+  }
+  if (!days.some(d => onDay(d).length)) html += `<div class="pad small">Nothing planned this week yet.${r.add ? " Add jobs on the Job list, or plan one below." : ""}</div>`;
+  html += `<div class="sect">When there is time (${any.length})</div>` + (any.map(j => jobCard(j, f, r)).join("") || `<div class="pad small">No fill-in jobs.</div>`);
+  if (r.add) html += `<div class="pad"><button class="btn" id="pnj">＋ Plan a job</button></div>`;
+  pb.innerHTML = html;
+  document.getElementById("pwp").onclick = () => { planWeek--; render(); };
+  document.getElementById("pwn").onclick = () => { planWeek++; render(); };
+  document.getElementById("pts").onchange = e => { planTeamSel = e.target.value; render(); };
+  const nj = document.getElementById("pnj"); if (nj) nj.onclick = () => push({ name: "planJob", tab: "plan", jobId: "", team: planTeamSel === "mine" ? (mine.length === 1 ? mine[0].id : "") : planTeamSel, day: days.includes(today) ? today : days[0] });
+  wireJobs(pb);
+}
+
+let pRec = null;
+function drawPlanList(pb, f, r) {
+  const open = pjobs.filter(j => j.status !== "done");
+  const undated = open.filter(j => !j.day && !j.anytime).sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+  const any = open.filter(j => j.anytime);
+  pb.innerHTML = (r.add ? `<div class="pad">
+      <div class="small" style="margin-bottom:6px">Say or type every job you see on the drive-around. They wait here until you put them on a team and a day.</div>
+      <textarea id="pjt" rows="3" placeholder="e.g. summer prune C6a and C6b, fix fence at G8, fertilise replants all blocks when there is time" style="width:100%;box-sizing:border-box;font:inherit;padding:10px;border:1px solid #ccc;border-radius:8px"></textarea>
+      <div style="display:flex;gap:8px;margin-top:6px"><button class="btn" id="pja" style="flex:1;margin:0">Add jobs</button><button class="btn red" id="pjr" style="flex:0 0 auto;margin:0;min-width:110px">${pRec ? "■ Stop" : "● Record"}</button></div>
+      <div class="small" id="pjm" style="margin-top:6px"></div></div>` : "") +
+    `<div class="sect">Not on a day yet (${undated.length})</div>` + (undated.map(j => jobCard(j, f, r)).join("") || `<div class="pad small">Nothing waiting.</div>`) +
+    `<div class="sect">When there is time (${any.length})</div>` + (any.map(j => jobCard(j, f, r)).join("") || `<div class="pad small">No fill-in jobs.</div>`);
+  wireJobs(pb);
+  if (!r.add) return;
+  const msg = t => { const e = document.getElementById("pjm"); if (e) e.textContent = t; };
+  const ta = document.getElementById("pjt"); ta.addEventListener("input", () => { planDirty = !!ta.value; });
+  document.getElementById("pja").onclick = async ev => {
+    const text = ta.value.trim(); if (!text) return ta.focus();
+    ev.target.disabled = true; msg("Reading your jobs…");
+    try { const res = await S.planParse(f.id, { text }); planDirty = false; pjDraft = { jobs: res.jobs, transcript: res.transcript, source: "typed", raw: text }; push({ name: "planAdd", tab: "plan" }); }
+    catch (e) { msg(friendly(e)); ev.target.disabled = false; }
+  };
+  document.getElementById("pjr").onclick = async ev => {
+    if (pRec) { pRec.mr.stop(); return; }
+    let stream; try { stream = await getMic(); } catch (e) { return msg("Microphone blocked – allow it in the phone settings."); }
+    const type = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4", "audio/webm"].find(t => MediaRecorder.isTypeSupported(t)) || "";
+    const mr = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 24000 } : { audioBitsPerSecond: 24000 });
+    const chunks = [], t0 = Date.now();
+    pRec = { mr }; ev.target.textContent = "■ Stop"; msg("Listening… say the jobs, then tap Stop.");
+    const cap = setTimeout(() => mr.state === "recording" && mr.stop(), 180000);
+    mr.ondataavailable = e => e.data.size && chunks.push(e.data);
+    mr.onstop = async () => {
+      clearTimeout(cap); releaseMic(); pRec = null;
+      const b = document.getElementById("pjr"); if (b) b.textContent = "● Record";
+      if (!chunks.length || Date.now() - t0 < 1200) return msg("That was too short – try again.");
+      msg("Working out the jobs…");
+      const blob = new Blob(chunks, { type: mr.mimeType || type || "audio/webm" });
+      const b64 = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(",")[1]); fr.readAsDataURL(blob); });
+      try { const res = await S.planParse(f.id, { audio: b64, mime: blob.type }); pjDraft = { jobs: res.jobs, transcript: res.transcript, source: "voice" }; push({ name: "planAdd", tab: "plan" }); }
+      catch (e) { msg(friendly(e)); }
+    };
+    mr.start(1000);
+  };
+}
+
+function drawPlanAdd() {
+  const f = curFarm(); if (!f || !pjDraft) return history.back();
+  const teams = plan.teams.filter(t => t.farmId === f.id && t.active !== false), types = plan.types.filter(t => t.plan).sort(typeSort);
+  const jobs = pjDraft.jobs.length ? pjDraft.jobs : [{ title: pjDraft.raw || pjDraft.transcript || "", type: "", blocks: [], allBlocks: false, team: "", day: "", anytime: false }];
+  h(`${planHead("Check the jobs")}<main class="pad" id="ptm">
+    ${pjDraft.transcript ? `<div class="small" style="margin-bottom:8px"><b>${pjDraft.source === "voice" ? "Heard" : "Read"}:</b> ${esc(pjDraft.transcript)}</div>` : ""}
+    <div id="pal">${jobs.map((j, i) => `<div class="padd" data-i="${i}" style="border:1px solid #e1e7e2;border-radius:12px;padding:10px;margin-bottom:10px;background:#fff">
+      <label class="small"><input type="checkbox" data-k="on" checked> Add this job</label>
+      <input data-k="title" value="${esc(j.title)}" style="width:100%;box-sizing:border-box;margin:6px 0" aria-label="Job">
+      <div style="display:flex;flex-wrap:wrap;gap:6px">
+        <select data-k="type" aria-label="Job type"><option value="">Job type…</option>${types.map(t => `<option value="${t.id}" ${t.id === j.type ? "selected" : ""}>${esc(t.label)}</option>`).join("")}</select>
+        <select data-k="team" aria-label="Team"><option value="">Team…</option>${teams.map(t => `<option value="${t.id}" ${t.id === j.team ? "selected" : ""}>${esc(t.name)}</option>`).join("")}</select>
+        <input data-k="day" type="date" value="${esc(j.day || "")}" aria-label="Day">
+      </div>
+      <input data-k="blocks" value="${esc(j.allBlocks ? "All blocks" : (j.blocks || []).join(", "))}" placeholder="Blocks, e.g. C6a, C6b – or All blocks" style="width:100%;box-sizing:border-box;margin-top:6px" aria-label="Blocks">
+      <label class="small" style="display:block;margin-top:6px"><input type="checkbox" data-k="anytime" ${j.anytime ? "checked" : ""}> When there is time (fill-in job)</label></div>`).join("")}</div>
+    <button class="btn" id="pas">Save jobs</button><div class="err" id="e"></div></main>`);
+  planBack(); dirtyOn(document.getElementById("ptm"));
+  const codes = Object.fromEntries(pBlocks.map(b => [b.code.toLowerCase(), b.code]));
+  document.getElementById("pas").onclick = async ev => {
+    ev.target.disabled = true;
+    try {
+      let n = 0;
+      for (const c of document.querySelectorAll(".padd")) {
+        const g = k => c.querySelector(`[data-k=${k}]`); if (!g("on").checked) continue;
+        const bt = g("blocks").value.trim(), allB = /^all\b|alle\b/i.test(bt);
+        const blocks = allB ? [] : bt.split(/[,\s]+/).map(x => codes[x.toLowerCase()]).filter(Boolean);
+        const team = g("team").value, tm = teamOf(f, team), type = g("type").value;
+        const j = { farmId: f.id, title: g("title").value, type, team, day: g("day").value, anytime: g("anytime").checked, blocks, allBlocks: allB, people: tm?.people || 0, source: pjDraft.source };
+        const e = S.planEstimate(j, plan, pBlocks, f); j.len = e?.days ? Math.max(1, Math.ceil(e.days - 0.1)) : 1;
+        await S.savePlanJob(j); n++;
+      }
+      planDirty = false; pjDraft = null; toast(n ? `Saved ${n} job${n > 1 ? "s" : ""}` : "Nothing saved"); planSub = "list"; history.back();
+    } catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
+  };
+}
+
+function drawPlanJob() {
+  const f = curFarm(); if (!f) return history.back();
+  const r = S.planRights(plan, f.id), old = view.jobId ? pjobs.find(x => x.id === view.jobId) : null;
+  if (view.jobId && !old) return history.back();
+  if (!(old ? r.plan : r.add)) return history.back();
+  const j = old || { farmId: f.id, title: "", type: "", blocks: [], allBlocks: false, team: view.team || "", day: view.day || "", len: 1, people: teamOf(f, view.team)?.people || 0, named: [], anytime: false };
+  const teams = plan.teams.filter(t => t.farmId === f.id && t.active !== false), types = plan.types.filter(t => t.plan).sort(typeSort);
+  const people = Object.values(S.state.staff).filter(p => p && p.active).sort((a, b) => a.name.localeCompare(b.name));
+  h(`${planHead(old ? "Job" : "Plan a job")}<main class="pad" id="ptm">
+    <label>What</label><input id="jt" value="${esc(j.title)}" placeholder="e.g. Summer prune C6a, C6b">
+    <label>Job type</label><select id="jy"><option value="">–</option>${types.map(t => `<option value="${t.id}" ${t.id === j.type ? "selected" : ""}>${esc(t.label)}</option>`).join("")}</select>
+    <label>Team</label><select id="jm"><option value="">–</option>${teams.map(t => `<option value="${t.id}" ${t.id === j.team ? "selected" : ""}>${esc(t.name)}</option>`).join("")}</select>
+    <label>Blocks</label><label class="small"><input type="checkbox" id="jab" ${j.allBlocks ? "checked" : ""}> All blocks</label>
+    <div id="jbl" style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px">${pBlocks.map(b => `<label class="chk" style="margin:0"><input type="checkbox" value="${esc(b.code)}" ${(j.blocks || []).includes(b.code) ? "checked" : ""}>${esc(b.code)}</label>`).join("") || `<span class="small">Loading blocks…</span>`}</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <div style="flex:1 1 140px"><label>Start day</label><input id="jd" type="date" value="${esc(j.day || "")}"></div>
+      <div style="flex:1 1 90px"><label>Days</label><input id="jl" type="number" min="1" max="60" value="${j.len || 1}"></div>
+      <div style="flex:1 1 90px"><label>People</label><input id="jp" type="number" min="0" max="500" value="${j.people || 0}"></div></div>
+    <label class="small" style="display:block;margin-top:8px"><input type="checkbox" id="jan" ${j.anytime ? "checked" : ""}> When there is time (fill-in job, no day)</label>
+    <div id="jes" class="small" style="margin:8px 0;padding:8px 10px;background:#eef6f0;border-radius:8px"></div>
+    <details ${(j.named || []).length ? "open" : ""}><summary class="small">Special job – name people (optional)</summary><div class="invl" id="jn">${people.map(p => `<label class="chk"><input type="checkbox" value="${p.uid}" ${(j.named || []).includes(p.uid) ? "checked" : ""}>${esc(p.name.split(" ")[0])}</label>`).join("")}</div></details>
+    <button class="btn" id="jsv">Save</button>${old ? `<button class="btn red" id="jdl">Delete job</button>` : ""}<div class="err" id="e"></div></main>`);
+  planBack(); dirtyOn(document.getElementById("ptm"));
+  const read = () => ({ ...j, title: val("jt"), type: document.getElementById("jy").value, team: document.getElementById("jm").value, allBlocks: document.getElementById("jab").checked,
+    blocks: [...document.querySelectorAll("#jbl input:checked")].map(i => i.value), day: document.getElementById("jd").value, len: +document.getElementById("jl").value || 1,
+    people: +document.getElementById("jp").value || 0, anytime: document.getElementById("jan").checked, named: [...document.querySelectorAll("#jn input:checked")].map(i => i.value) });
+  const upd = () => { const t = estText(read(), f, r); document.getElementById("jes").textContent = t || "Pick a job type with a target, blocks and people to see how long it should take."; };
+  document.getElementById("jm").onchange = () => { const tm = teamOf(f, document.getElementById("jm").value); if (tm && !+document.getElementById("jp").value) document.getElementById("jp").value = tm.people || 0; upd(); };
+  document.getElementById("ptm").addEventListener("change", upd); upd();
+  document.getElementById("jsv").onclick = async ev => {
+    ev.target.disabled = true;
+    try { const x = read(); if (!x.title) { const t = typeOf(x.type); x.title = [t?.label, x.allBlocks ? "all blocks" : x.blocks.join(", ")].filter(Boolean).join(" ") ; } await S.savePlanJob(x); planDirty = false; toast("Saved"); history.back(); }
+    catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
+  };
+  const dl = document.getElementById("jdl");
+  if (dl) dl.onclick = async () => { if (!confirm("Delete this job?")) return; try { await S.deletePlanJob(old.id); planDirty = false; history.back(); } catch (e) { toast(friendly(e)); } };
+}
+const AREA_ORDER = { Field: 0, "Field support": 1, Packshed: 2, Overheads: 3, Development: 4 };
+const typeSort = (a, b) => (AREA_ORDER[a.area] ?? 9) - (AREA_ORDER[b.area] ?? 9) || a.label.localeCompare(b.label);
 function planHead(title) { return `<header><button id="bk">←</button><h1>${title}</h1></header>`; }
 function planBack() { document.getElementById("bk").onclick = () => { planDirty = false; history.back(); }; }
 function dirtyOn(root) { root.querySelectorAll("input,select").forEach(e => e.addEventListener("input", () => { planDirty = true; })); }
@@ -1756,7 +1970,7 @@ function drawPlanTypes() {
   const f = curFarm(); if (!f) return history.back();
   const r = S.planRights(plan, f.id), can = !!r.setTargets && S.isManager(), seeT = !!r.targets;
   const teams = plan.teams.filter(t => t.farmId === f.id && t.active !== false);
-  const list = plan.types.filter(t => ptShowAll || t.plan).sort((a, b) => (b.plan - a.plan) || (a.area || "").localeCompare(b.area || "") || a.label.localeCompare(b.label));
+  const list = plan.types.filter(t => ptShowAll || t.plan).sort((a, b) => (b.plan - a.plan) || typeSort(a, b));
   h(`${planHead("Job types and targets")}<main class="pad" id="ptm">
     <div class="small">Job types are the clocking activity codes (RDT), so clocked hours match the planned jobs by themselves. Target = man-hours per hectare; it starts at the average of the last two seasons.</div>
     <label class="small" style="display:block;margin:8px 0"><input type="checkbox" id="pall" ${ptShowAll ? "checked" : ""}> Show leave, allowances and other codes that are not planned</label>
