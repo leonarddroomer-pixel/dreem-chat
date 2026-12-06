@@ -132,6 +132,7 @@ export async function editMessage(chat, m, text, isLast) {
 
 // ---------- chats ----------
 export function chatTitle(c) {
+  if (c.type === "self") return "📌 My reminders";
   if (c.type === "direct") {
     const other = c.members.find(m => m !== state.user.uid) || state.user.uid;
     return state.staff[other]?.name || "Direct chat";
@@ -679,3 +680,40 @@ export async function sendAttachment(chat, file, kind, caption = "", onProgress,
   emit({ type: "sent" });
   notifyServer(chat.id, ref.id);
 }
+
+// ---------- v37: word list, repeating to-dos, team report ----------
+// Word list (meta/vocab): words the AI keeps getting wrong – "heard" = what it writes, "means" = the right word.
+export function watchVocab(cb) {
+  return onSnapshot(doc(db, "orgs", ORG_ID, "meta", "vocab"), s => cb((s.exists() && s.data().items) || []), () => cb([]));
+}
+export const saveVocab = items => setDoc(doc(db, "orgs", ORG_ID, "meta", "vocab"), { items: items.slice(0, 200), updatedAt: serverTimestamp(), by: state.user.uid });
+// Repeating to-dos (repeats/{id}). The server puts each one on the to-do list a few days before it is due.
+export function watchRepeats(cb) {
+  const col = collection(db, "orgs", ORG_ID, "repeats"), uid = state.user.uid;
+  const rows = snap => snap.docs.map(d => ({ id: d.id, ...d.data(TS) }));
+  if (isManager()) return onSnapshot(query(col), s => cb(rows(s)), () => cb([]));
+  const parts = { a: [], c: [] }, all = () => { const m = new Map(); [...parts.a, ...parts.c].forEach(r => m.set(r.id, r)); cb([...m.values()]); };
+  const u1 = onSnapshot(query(col, where("assignee", "==", uid)), s => { parts.a = rows(s); all(); }, () => {});
+  const u2 = onSnapshot(query(col, where("createdBy", "==", uid)), s => { parts.c = rows(s); all(); }, () => {});
+  return () => { u1(); u2(); };
+}
+export async function addRepeat(f) {
+  const text = String(f.text || "").trim().slice(0, 500);
+  if (!text) throw new Error("Type what needs to be done.");
+  const pf = f.portfolio || portfolioFor(state.staff[f.assignee]?.companyIds?.[0]);
+  const r = { text, assignee: f.assignee, involved: (f.involved || []).filter(u => u !== f.assignee), portfolio: pf, listId: f.listId || null,
+    freq: f.freq, day: +f.day || 1, month: +f.month || 1, lead: Math.max(0, Math.min(60, +f.lead || 0)), createdBy: state.user.uid,
+    companyId: state.staff[f.assignee]?.companyIds?.[0] || null, active: true, lastDue: null, createdAt: serverTimestamp() };
+  await setDoc(doc(collection(db, "orgs", ORG_ID, "repeats")), r);
+}
+export const setRepeatActive = (id, on) => updateDoc(doc(db, "orgs", ORG_ID, "repeats", id), { active: !!on });
+export const deleteRepeat = id => deleteDoc(doc(db, "orgs", ORG_ID, "repeats", id));
+export const repeatWords = r => {
+  const dn = ["", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+  const mn = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const s = { workday: "Every working day", weekly: "Every " + dn[r.day || 1], monthly: `Every month on the ${r.day || 1}${["th", "st", "nd", "rd"][((r.day % 100) - 20) % 10] || ["th", "st", "nd", "rd"][r.day % 100] || "th"}`,
+    monthEnd: "Last working day of the month", yearly: `Every year on ${r.day || 1} ${mn[r.month || 1]}` }[r.freq] || r.freq;
+  return s + (r.lead ? ` · on the list ${r.lead} day${r.lead > 1 ? "s" : ""} before` : "");
+};
+export const canSeeReport = () => isManager() || state.me?.reports === true;
+export const teamReport = (from, to) => callApi("report", { from, to });
