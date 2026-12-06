@@ -240,3 +240,20 @@ body.wide .ptt { display:none; }
 .cgi.more { color:var(--mut); }
 .calink { margin-top:10px; padding:10px; border:1px solid var(--line); border-radius:10px; background:#f7faf8; }
 .calink input { width:100%; padding:8px; font-size:13px; border:1px solid #ccc; border-radius:8px; margin:6px 0; }
+/* ---------- v37: desktop to-do + calendar, print bar, push-to-talk edit ---------- */
+.tdbar { display:flex; gap:8px; } .tdbar .btn { flex:1; } .tdbar #tpr { flex:0 0 auto; width:auto; padding-left:16px; padding-right:16px; }
+body.wide #m > * { max-width:980px; }
+body.wide #m > .cal, body.wide #m > .cbar { max-width:none; }
+body.wide .cal.wk { display:grid; grid-template-columns:repeat(7, minmax(0, 1fr)); gap:8px; align-items:start; padding:0 14px; }
+body.wide .cal.wk .cday { margin:0; min-height:180px; font-size:13px; }
+body.wide .cal.wk .cdh b { font-size:13px; }
+body.wide .cal.mo { padding:0 14px; }
+body.wide .cgc { min-height:110px; }
+body.wide .cgi { font-size:12px; }
+body.wide .check.task:hover { background:#f6f8f7; }
+body.wide .fab { display:none; }
+.pt-rb { display:flex; align-items:center; justify-content:center; gap:6px; font-size:14px; color:var(--mut); margin:4px 0 0; }
+.pt-ed { width:100%; font:inherit; font-size:16px; padding:8px; border:1px solid #ccc; border-radius:8px; margin-top:4px; }
+
+/* v37 team report */
+.rpt{border-collapse:collapse;width:100%;font-size:13px;margin:4px 0 10px}.rpt th,.rpt td{border-bottom:1px solid #e3e3e3;padding:5px 6px;text-align:left;white-space:nowrap}.rpt th{background:#f3f5f4;font-weight:600;font-size:12px}#rpb h3{margin:16px 0 6px;font-size:15px}
