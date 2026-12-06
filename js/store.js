@@ -777,3 +777,48 @@ export async function planSeed(p) {
   }
   return ops.length;
 }
+
+// ---------- v39: Planner jobs (job list, My week) ----------
+// planJobs/{id} {farmId, title, type, blocks[], allBlocks, team, day ("" = no day yet), len (working days), people, named[],
+//   anytime ("when there is time"), progress 0..4 (not yet, ¼, ½, ¾, done), status open|done, source, createdBy, …}
+export function watchPlanJobs(farmId, cb) {
+  return onSnapshot(query(pcol("planJobs"), where("farmId", "==", farmId)),
+    s => cb(s.docs.map(d => ({ id: d.id, ...d.data(TS) }))), e => { console.warn("planJobs", e.code); cb([]); });
+}
+export async function savePlanJob(j) {
+  const data = {
+    farmId: j.farmId, title: String(j.title || "").trim().slice(0, 200), type: j.type || "", blocks: (j.blocks || []).slice(0, 60), allBlocks: !!j.allBlocks,
+    team: j.team || "", day: j.day || "", len: Math.max(1, Math.min(60, +j.len || 1)), people: Math.max(0, Math.min(500, +j.people || 0)),
+    named: (j.named || []).slice(0, 30), anytime: !!j.anytime, updatedAt: serverTimestamp()
+  };
+  if (!data.title) throw new Error("Type what the job is.");
+  if (j.id) { await updateDoc(pdoc("planJobs", j.id), data); return j.id; }
+  const ref = doc(pcol("planJobs"));
+  await setDoc(ref, { ...data, progress: 0, status: "open", source: j.source || "typed", createdBy: state.user.uid, createdAt: serverTimestamp() });
+  return ref.id;
+}
+export const deletePlanJob = id => deleteDoc(pdoc("planJobs", id));
+export const setPlanProgress = (j, p) => updateDoc(pdoc("planJobs", j.id), {
+  progress: p, status: p >= 4 ? "done" : "open", doneAt: p >= 4 ? serverTimestamp() : null, doneBy: p >= 4 ? state.user.uid : null,
+  progressAt: serverTimestamp(), progressBy: state.user.uid });
+export const planParse = (farmId, data) => callApi("planParse", { farmId, ...data });
+// How long a job should take: target man-hours per ha × hectares ÷ people ÷ hours per day.
+export function planEstimate(j, setup, blocks, farm) {
+  const t = setup.types.find(x => x.id === j.type);
+  const ha = (j.allBlocks ? blocks : blocks.filter(b => (j.blocks || []).includes(b.code))).reduce((a, b) => a + (+b.ha || 0), 0);
+  if (!t || !t.perHa || !t.target || !ha) return null;
+  const team = setup.teams.find(x => x.farmId === j.farmId && x.id === j.team);
+  const ppl = +j.people || +team?.people || 0, mh = t.target * ha, hpd = +farm?.hoursPerDay || 9;
+  return { ha, target: t.target, mh, ppl, hours: ppl ? mh / ppl : null, days: ppl ? mh / ppl / hpd : null, hpd };
+}
+// Working days a job covers from its start day (Sundays skipped; Saturdays only if the farm works them).
+export function planDays(j, farm) {
+  if (!j.day) return [];
+  const out = [], d = new Date(j.day + "T12:00:00");
+  while (out.length < (j.len || 1)) {
+    const wd = d.getDay();
+    if (wd !== 0 && (wd !== 6 || farm?.saturday)) out.push(d.toLocaleDateString("en-CA"));
+    d.setDate(d.getDate() + 1);
+  }
+  return out;
+}
