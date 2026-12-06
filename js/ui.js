@@ -1714,7 +1714,7 @@ function estText(j, f, r) {
 }
 const PROG = ["Not yet", "¼", "½", "¾", "Done"];
 function weekDates(f) {
-  const t = new Date(S.today() + "T12:00:00"); t.setDate(t.getDate() - ((t.getDay() + 6) % 7) + planWeek * 7);
+  const t = new Date(S.today() + "T12:00:00"); t.setDate(t.getDate() + (t.getDay() === 0 ? 1 : -((t.getDay() + 6) % 7)) + planWeek * 7); // Sunday shows the coming week
   const out = []; for (let i = 0; i < (f.saturday ? 6 : 5); i++) { const d = new Date(t); d.setDate(t.getDate() + i); out.push(d.toLocaleDateString("en-CA")); }
   return out;
 }
