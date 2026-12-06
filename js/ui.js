@@ -16,6 +16,8 @@ let unsubMsgs = null, suggestions = [], unsubSug = null, buys = [], unsubBuy = n
 let replyTo = null, fwdMsg = null, ships = null, unsubShip = null, editing = null;
 // v36: email suggestions (owner) and calendar.
 let emailSugs = [], unsubEmail = null, events = [], unsubEv = null, todoView = "list", calMode = "week", calDay = null;
+// v38: Planner module (setup first; the week planner follows).
+let plan = { farms: [], teams: [], types: [], perms: {} }, unsubPlan = null, planFarm = null, planDirty = false;
 const BUYFOR = ["Packshed", "Farm", "Workshop", "Office", "Cleaning", "Other"];
 
 function toast(msg) {
@@ -55,8 +57,10 @@ async function boot() {
     if (unsubShip) { unsubShip(); unsubShip = null; ships = null; }
     if (unsubEmail) { unsubEmail(); unsubEmail = null; emailSugs = []; }
     if (unsubEv) { unsubEv(); unsubEv = null; events = []; }
+    if (unsubPlan) { unsubPlan(); unsubPlan = null; plan = { farms: [], teams: [], types: [], perms: {} }; }
     if (me && !me.error) {
       unsubEmail = S.watchEmailSug(l => { emailSugs = l; if (view.name === "home" && view.tab === "todo") render(); });
+      unsubPlan = S.watchPlanSetup(x => { const was = S.planOn(plan); plan = x; if (view.name === "home" && (view.tab === "plan" || was !== S.planOn(plan))) render(); else if (view.name.startsWith("plan") && !planDirty) render(); });
       unsubEv = S.watchEvents(l => { events = l; if (view.name === "home" && view.tab === "todo" && todoView === "cal") render(); });
       unsubShip = S.watchShip(l => { ships = l; if (view.name === "home" && view.tab === "todo") render(); });
       unsubTasks = S.watchTasks(list => { tasks = list; if (view.name === "home") render(); else if (view.name === "chat") drawMessages(lastList); });
@@ -97,7 +101,7 @@ function render() {
   const key = [view.name, view.tab || "", view.id || "", todoView].join("|");
   const keepTop = key === lastKey ? (document.getElementById("m")?.scrollTop || 0) : 0;
   ({ setup: drawSetup, login: drawLogin, home: drawHome, chat: drawChat, newGroup: drawNewGroup,
-     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe, vis: drawVis, involve: drawInvolve, event: drawEvent, vocab: drawVocab, repeats: drawRepeats, report: drawReport }[view.name] || (() => {}))();
+     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe, vis: drawVis, involve: drawInvolve, event: drawEvent, vocab: drawVocab, repeats: drawRepeats, report: drawReport, planTeams: drawPlanTeams, planTypes: drawPlanTypes, planBlocks: drawPlanBlocks, planPerms: drawPlanPerms }[view.name] || (() => {}))();
   if (keepTop) { const m2 = document.getElementById("m"); if (m2) m2.scrollTop = keepTop; }
   lastKey = key;
   drawSide();
@@ -161,6 +165,7 @@ function tabsBar(tab) {
   const unread = S.state.chats.filter(S.isUnread).length;
   const toBuy = buys.filter(x => x.status === "open").length;
   const tabs = [["chats", "Chats"], ["todo", "To-do" + (myOpen ? ` (${myOpen})` : "")], ["buy", "Buy" + (toBuy ? ` (${toBuy})` : "")], ["notes", "Notes"], ["people", "People"]]; // Admin is under ☰
+  if (S.planOn(plan)) tabs.splice(4, 0, ["plan", "Planner"]);
   return `<div class="tabs">${tabs.map(([k, l]) => `<button data-t="${k}" class="${k === tab ? "on" : ""}">${l}${k === "chats" && unread ? ` (${unread})` : ""}</button>`).join("")}</div>`;
 }
 function wireTabs() { document.querySelectorAll("[data-t]").forEach(b => b.onclick = () => go({ name: "home", tab: b.dataset.t })); }
@@ -168,7 +173,7 @@ function drawHome() {
   const tab = view.tab || "chats", me = S.state.me;
   const unread = S.state.chats.filter(S.isUnread).length;
   document.title = unread ? `(${unread}) dreem Chat` : "dreem Chat";
-  const wideTitle = { chats: "dreem Chat", todo: "To-do", buy: "Buy list", notes: "Notes", people: "People", admin: "Admin" }[tab];
+  const wideTitle = { chats: "dreem Chat", todo: "To-do", buy: "Buy list", notes: "Notes", people: "People", admin: "Admin", plan: "Planner" }[tab];
   h(`<header><h1>${wide() ? wideTitle : "dreem Chat"}</h1><button id="upd" title="Update the app">⟳</button><button id="meBtn" title="Me">☰</button></header>
     ${tabsBar(tab)}
     ${offlineBar()}<main id="m"></main>
@@ -191,6 +196,8 @@ function drawHome() {
     drawBuy(m);
   } else if (tab === "notes") {
     drawNotes(m);
+  } else if (tab === "plan") {
+    drawPlan(m);
   } else if (tab === "people") {
     const people = Object.values(S.state.staff).filter(p => p.active && p.uid !== me.uid).sort((a, b) => a.name.localeCompare(b.name));
     m.innerHTML = (S.canCreateGroups() ? `<div class="pad" style="padding-bottom:0"><button class="btn sec" id="ng">👥 New group</button></div>` : "") + (S.isManager() ? `<div class="pad"><button class="btn" id="wm">📍 Where's everyone</button></div>` : "") + people.map(p => `<div class="row" data-u="${p.uid}"><div class="av">${esc(initials(p.name))}</div><div class="t"><div class="n">${esc(p.name)}</div><div class="s">${esc((p.companyIds || []).join(", "))}</div></div></div>`).join("") || `<div class="pad small">No other people yet.</div>`;
@@ -263,6 +270,7 @@ function drawSide() {
   const myOpen = tasks.filter(t => t.assignee === me.uid && t.status === "open").length;
   const unread = S.state.chats.filter(S.isUnread).length, toBuy = buys.filter(x => x.status === "open").length;
   const items = [["chats", "💬", "Chats", unread], ["todo", "✅", "To-do", myOpen], ["buy", "🛒", "Buy", toBuy], ["notes", "📝", "Notes", 0], ["people", "👥", "People", 0]];
+  if (S.planOn(plan)) items.splice(4, 0, ["plan", "📅", "Planner", 0]);
   side.querySelector("#rail").innerHTML = `<div class="logo" title="dreem Chat">d</div>` + items.map(([k, i, l, n]) =>
     `<button data-st="${k}" class="${k === tab ? "on" : ""}" title="${l}"><span class="ri">${i}</span><span class="rl">${l}</span>${n ? `<span class="rb">${n > 99 ? "99+" : n}</span>` : ""}</button>`).join("")
     + `<button data-sx="talk" class="rtalk" title="Talk: send a message or add a to-do by voice"><span class="ri">${PTT_ICON}</span><span class="rl">Talk</span></button>`
@@ -1675,4 +1683,148 @@ function printReport(r) {
   const w = window.open("", "_blank"); if (!w) return toast("Allow pop-ups to print.");
   w.document.write(`<!doctype html><html><head><title>Team report ${esc(r.from)} – ${esc(r.to)}</title><style>body{font:12px system-ui,sans-serif;margin:16px}h1{font-size:18px;margin:0 0 6px}h3{font-size:14px;margin:16px 0 6px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #bbb;padding:3px 5px;text-align:left}th{background:#eee}.small{color:#444}@page{margin:12mm}</style></head><body><h1>dreem Team report</h1>${reportHtml(r, true)}<p style="margin-top:20px">Checked by: ____________________ &nbsp; Date: ____________</p></body></html>`);
   w.document.close(); setTimeout(() => { w.focus(); w.print(); }, 300);
+}
+
+// ---------- v38: Planner – home and setup screens ----------
+const curFarm = () => plan.farms.find(f => f.id === planFarm) || plan.farms[0] || null;
+const farmPick = () => plan.farms.length > 1 ? `<select id="pfm" style="margin-left:8px">${plan.farms.map(f => `<option value="${f.id}" ${f.id === curFarm()?.id ? "selected" : ""}>${esc(f.name)}</option>`).join("")}<option value="">All farms</option></select>` : "";
+function wireFarmPick() { const e = document.getElementById("pfm"); if (e) e.onchange = () => { planFarm = e.value; render(); }; }
+function drawPlan(m) {
+  const f = curFarm();
+  if (!f) {
+    m.innerHTML = `<div class="pad"><h2 style="margin:0 0 6px">Planner</h2><div class="small">The planner has not been set up yet.${S.isOwner() ? " Claude loads the farm, teams, blocks and job types for you." : " Ask the owner to set it up."}</div></div>`;
+    return;
+  }
+  const r = S.planRights(plan, f.id), teams = plan.teams.filter(t => t.farmId === f.id && t.active !== false);
+  const types = plan.types.filter(t => t.plan), withT = types.filter(t => t.target);
+  m.innerHTML = `<div class="pad"><div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px"><h2 style="margin:0">Planner</h2>${farmPick() || `<span class="small" style="margin-left:8px">${esc(f.name)}</span>`}</div>
+    <div style="margin-top:10px;background:#eef6f0;border-radius:10px;padding:10px 12px;font-size:14px"><b>Coming next:</b> the job list (say or type jobs on the drive-around), the supervisor's "My week" and the week planner with teams × days. First, the setup below.</div>
+    <div class="small" style="margin:12px 0 6px">${f.hoursPerDay || 9} h working day · Saturday ${f.saturday ? "used when work rolls over" : "off"}</div>
+    <button class="btn sec" id="pt1">👥 Teams (${teams.length})</button>
+    <button class="btn sec" id="pt2">🏷 Job types and targets (${types.length} · ${withT.length} with a target)</button>
+    <button class="btn sec" id="pt3">🌳 Blocks</button>
+    ${S.isOwner() ? `<button class="btn sec" id="pt4">🔐 Who may do what</button>` : ""}
+    <div class="small" style="margin-top:10px">Your rights here: ${S.PLAN_RIGHTS.filter(([k]) => r[k]).map(([, l]) => l).join(", ") || "none"}${r.teams === "all" ? " · all teams" : r.teams?.length ? " · " + r.teams.length + " team(s)" : ""}.</div></div>`;
+  wireFarmPick();
+  document.getElementById("pt1").onclick = () => push({ name: "planTeams", tab: "plan" });
+  document.getElementById("pt2").onclick = () => push({ name: "planTypes", tab: "plan" });
+  document.getElementById("pt3").onclick = () => push({ name: "planBlocks", tab: "plan" });
+  const p4 = document.getElementById("pt4"); if (p4) p4.onclick = () => push({ name: "planPerms", tab: "plan" });
+}
+function planHead(title) { return `<header><button id="bk">←</button><h1>${title}</h1></header>`; }
+function planBack() { document.getElementById("bk").onclick = () => { planDirty = false; history.back(); }; }
+function dirtyOn(root) { root.querySelectorAll("input,select").forEach(e => e.addEventListener("input", () => { planDirty = true; })); }
+
+function drawPlanTeams() {
+  const f = curFarm(); if (!f) return history.back();
+  const can = S.isManager();
+  const teams = plan.teams.filter(t => t.farmId === f.id).sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+  const secs = f.sections || [];
+  const row = (t, i) => `<div class="prow" data-id="${esc(t.id)}" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 0;border-bottom:1px solid #eee">
+      <input data-k="name" value="${esc(t.name)}" style="flex:2 1 150px" ${can ? "" : "disabled"} aria-label="Team name">
+      <label class="small" style="display:flex;align-items:center;gap:4px">People <input data-k="people" type="number" min="0" max="500" value="${t.people || 0}" style="width:64px" ${can ? "" : "disabled"}></label>
+      <select data-k="section" ${can ? "" : "disabled"} aria-label="Section">${secs.map(x => `<option value="${x.id}" ${x.id === t.section ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>
+      <label class="small"><input data-k="active" type="checkbox" ${t.active !== false ? "checked" : ""} ${can ? "" : "disabled"}> in use</label>
+      ${can ? `<button class="mini" data-up="${i}" aria-label="Move up">↑</button><button class="mini" data-dn="${i}" aria-label="Move down">↓</button>` : ""}</div>`;
+  h(`${planHead("Teams · " + esc(f.name))}<main class="pad" id="ptm">
+    <div class="small">The rows of the week planner. Teams change a lot – the plan only counts people; name people only for special jobs.</div>
+    <div id="tl">${teams.map(row).join("")}</div>
+    ${can ? `<button class="btn sec" id="ta">＋ Add a team</button><button class="btn" id="ts">Save</button>` : ""}<div class="err" id="e"></div></main>`);
+  planBack(); dirtyOn(document.getElementById("ptm"));
+  if (!can) return;
+  const list = document.getElementById("tl");
+  const move = (i, d) => { const rows = [...list.children]; const j = i + d; if (j < 0 || j >= rows.length) return; if (d < 0) list.insertBefore(rows[i], rows[j]); else list.insertBefore(rows[j], rows[i]); planDirty = true; rewire(); };
+  const rewire = () => { [...list.children].forEach((r, i) => { const u = r.querySelector("[data-up]"), dn = r.querySelector("[data-dn]"); if (u) u.onclick = () => move(i, -1); if (dn) dn.onclick = () => move(i, 1); }); };
+  rewire();
+  document.getElementById("ta").onclick = () => { list.insertAdjacentHTML("beforeend", row({ id: "t" + Date.now().toString(36), name: "", people: 0, section: secs[0]?.id, active: true }, list.children.length)); dirtyOn(list.lastElementChild); rewire(); list.lastElementChild.querySelector("[data-k=name]").focus(); };
+  document.getElementById("ts").onclick = async ev => {
+    ev.target.disabled = true;
+    try {
+      const rows = [...list.children];
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i], g = k => r.querySelector(`[data-k=${k}]`);
+        const name = g("name").value.trim().slice(0, 40); if (!name) continue;
+        await S.saveTeam(f.id, { id: r.dataset.id, name, people: Math.max(0, Math.min(500, +g("people").value || 0)), section: g("section").value, active: g("active").checked, order: i });
+      }
+      planDirty = false; toast("Saved"); history.back();
+    } catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
+  };
+}
+
+let ptShowAll = false;
+function drawPlanTypes() {
+  const f = curFarm(); if (!f) return history.back();
+  const r = S.planRights(plan, f.id), can = !!r.setTargets && S.isManager(), seeT = !!r.targets;
+  const teams = plan.teams.filter(t => t.farmId === f.id && t.active !== false);
+  const list = plan.types.filter(t => ptShowAll || t.plan).sort((a, b) => (b.plan - a.plan) || (a.area || "").localeCompare(b.area || "") || a.label.localeCompare(b.label));
+  h(`${planHead("Job types and targets")}<main class="pad" id="ptm">
+    <div class="small">Job types are the clocking activity codes (RDT), so clocked hours match the planned jobs by themselves. Target = man-hours per hectare; it starts at the average of the last two seasons.</div>
+    <label class="small" style="display:block;margin:8px 0"><input type="checkbox" id="pall" ${ptShowAll ? "checked" : ""}> Show leave, allowances and other codes that are not planned</label>
+    <div style="overflow-x:auto"><table class="rpt"><thead><tr><th>Job</th><th>Clocking code</th><th>Plan it</th><th>Usual team</th>${seeT ? "<th>Target MH/ha</th>" : ""}</tr></thead><tbody>
+    ${list.map(t => `<tr data-id="${esc(t.id)}"><td><input data-k="label" value="${esc(t.label)}" style="min-width:170px" ${can ? "" : "disabled"}></td><td class="small">${esc(t.code)}</td>
+      <td><input data-k="plan" type="checkbox" ${t.plan ? "checked" : ""} ${can ? "" : "disabled"} aria-label="Plan it"></td>
+      <td><select data-k="team" ${can ? "" : "disabled"}><option value="">–</option>${teams.map(x => `<option value="${x.id}" ${x.id === t.team ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></td>
+      ${seeT ? `<td>${t.perHa ? `<input data-k="target" type="number" min="0" max="5000" value="${t.target ?? ""}" style="width:80px" ${can ? "" : "disabled"}>` : `<span class="small">per job</span>`}</td>` : ""}</tr>`).join("")}
+    </tbody></table></div>
+    ${can ? `<button class="btn" id="tsv">Save</button>` : ""}<div class="err" id="e"></div></main>`);
+  planBack(); dirtyOn(document.getElementById("ptm"));
+  document.getElementById("pall").onchange = e => { if (planDirty && !confirm("Leave without saving?")) { e.target.checked = !e.target.checked; return; } planDirty = false; ptShowAll = e.target.checked; drawPlanTypes(); };
+  const sv = document.getElementById("tsv");
+  if (sv) sv.onclick = async ev => {
+    ev.target.disabled = true;
+    try {
+      for (const tr of document.querySelectorAll("tbody tr")) {
+        const t = plan.types.find(x => x.id === tr.dataset.id), g = k => tr.querySelector(`[data-k=${k}]`);
+        const patch = { label: g("label").value.trim().slice(0, 60) || t.label, plan: g("plan").checked, team: g("team").value || null };
+        if (g("target")) patch.target = g("target").value === "" ? null : Math.max(0, Math.min(5000, Math.round(+g("target").value)));
+        if (patch.label !== t.label || patch.plan !== t.plan || patch.team !== (t.team || null) || ("target" in patch && patch.target !== (t.target ?? null))) await S.saveJobType(t.id, patch);
+      }
+      planDirty = false; toast("Saved"); history.back();
+    } catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
+  };
+}
+
+async function drawPlanBlocks() {
+  const f = curFarm(); if (!f) return history.back();
+  h(`${planHead("Blocks · " + esc(f.name))}<main class="pad"><div class="small">From the farm's block list (Master Data – Farm › Plantings). Change blocks there.</div><div id="bl" class="small" style="margin-top:8px">Loading…</div></main>`);
+  planBack();
+  try {
+    const bl = await S.planBlocks(f.id), sec = Object.fromEntries((f.sections || []).map(x => [x.id, x.name]));
+    const tot = bl.reduce((a, b) => a + (+b.ha || 0), 0);
+    const el = document.getElementById("bl"); if (!el) return;
+    el.className = ""; el.innerHTML = `<div class="small" style="margin-bottom:6px">${bl.length} blocks · ${tot.toFixed(2)} ha</div><div style="overflow-x:auto"><table class="rpt"><thead><tr><th>Block</th><th>Crop</th><th>Cultivar</th><th>ha</th><th>Section</th></tr></thead><tbody>${bl.map(b => `<tr><td><b>${esc(b.code)}</b></td><td>${esc(b.crop || "")}</td><td>${esc(b.cultivar || "")}</td><td>${(+b.ha).toFixed(2)}</td><td>${esc(sec[b.section] || "")}</td></tr>`).join("")}</tbody></table></div>`;
+  } catch (e) { const el = document.getElementById("bl"); if (el) el.textContent = friendly(e); }
+}
+
+function drawPlanPerms() {
+  if (!S.isOwner()) return history.back();
+  const f = curFarm(); if (!f) return history.back();
+  const people = Object.values(S.state.staff).filter(p => p && p.active && p.role !== "owner").sort((a, b) => a.name.localeCompare(b.name));
+  const teams = plan.teams.filter(t => t.farmId === f.id && t.active !== false);
+  const cur = uid => plan.perms[uid]?.[f.id] || null;
+  h(`${planHead("Who may do what · " + esc(f.name))}<main class="pad" id="ptm">
+    <div class="small">Tick what each person may do on this farm, and on which teams they may plan and tick. Managers with no ticks yet can do everything; once you tick a manager, only the ticks count. Members see nothing until ticked.</div>
+    <div style="overflow-x:auto;margin-top:8px"><table class="rpt"><thead><tr><th>Person</th>${S.PLAN_RIGHTS.map(([, l]) => `<th style="white-space:normal;min-width:64px">${l}</th>`).join("")}<th>Teams</th></tr></thead><tbody>
+    ${people.map(p => { const c = cur(p.uid), rg = c?.rights || {}; const tm = c?.teams || "all"; return `<tr data-u="${p.uid}"><td><b>${esc(p.name)}</b><div class="small">${esc(p.role)}${!c && p.role === "manager" ? " · all (no ticks yet)" : ""}</div></td>
+      ${S.PLAN_RIGHTS.map(([k, l]) => `<td style="text-align:center"><input type="checkbox" data-r="${k}" ${rg[k] ? "checked" : ""} aria-label="${esc(p.name)}: ${l}"></td>`).join("")}
+      <td><details><summary class="small">${tm === "all" ? "All teams" : tm.length + " team(s)"}</summary><label class="small" style="display:block"><input type="checkbox" data-all ${tm === "all" ? "checked" : ""}> All teams</label>${teams.map(t => `<label class="small" style="display:block"><input type="checkbox" data-t="${t.id}" ${tm !== "all" && tm.includes(t.id) ? "checked" : ""}> ${esc(t.name)}</label>`).join("")}</details></td></tr>`; }).join("")}
+    </tbody></table></div>
+    <button class="btn" id="psv">Save</button><div class="err" id="e"></div></main>`);
+  planBack(); dirtyOn(document.getElementById("ptm"));
+  document.getElementById("psv").onclick = async ev => {
+    ev.target.disabled = true;
+    try {
+      for (const tr of document.querySelectorAll("tbody tr")) {
+        const uid = tr.dataset.u, rights = {};
+        tr.querySelectorAll("[data-r]").forEach(c => { if (c.checked) rights[c.dataset.r] = true; });
+        const allT = tr.querySelector("[data-all]").checked, tsel = [...tr.querySelectorAll("[data-t]:checked")].map(c => c.dataset.t);
+        const was = cur(uid), any = Object.keys(rights).length > 0;
+        if (!any && !was) continue;
+        const farms = { ...(plan.perms[uid] || {}) };
+        farms[f.id] = { rights, teams: allT ? "all" : tsel };
+        await S.savePerms(uid, farms);
+      }
+      planDirty = false; toast("Saved"); history.back();
+    } catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
+  };
 }
