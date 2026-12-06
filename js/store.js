@@ -717,3 +717,63 @@ export const repeatWords = r => {
 };
 export const canSeeReport = () => isManager() || state.me?.reports === true;
 export const teamReport = (from, to) => callApi("report", { from, to });
+
+// ---------- v38: Planner module – setup (farms, teams, blocks, job types, who may do what) ----------
+// Data (all under orgs/{org}/): planFarms/{farmId} {name, hoursPerDay, saturday, sections[]},
+// planTeams/{farmId}_{id} {farmId, id, name, people, section, order, active}, planBlocks/{farmId}_{code} {farmId, code, crop, cultivar, ha, section},
+// jobTypes/{id} {code (clocking activity code), label, area, group, plan, team, target (man-hours per ha), perHa},
+// planHist/{farmId}_{jobTypeId} {blocks: {C6a: {"2024/25": MH/ha, …}}} (from the clocking history), planPerms/{uid} {farms: {farmId: {rights, teams}}}.
+export const PLAN_RIGHTS = [["view", "See plan"], ["add", "Add jobs"], ["plan", "Plan / move"], ["tick", "Tick progress"], ["history", "See history & estimates"], ["targets", "See targets"], ["setTargets", "Set targets"], ["report", "Friday report"], ["costs", "Costs"]];
+const pcol = n => collection(db, "orgs", ORG_ID, n), pdoc = (n, id) => doc(db, "orgs", ORG_ID, n, id);
+export function watchPlanSetup(cb) {
+  const st = { farms: [], teams: [], types: [], perms: {}, ready: 0 };
+  const send = () => cb({ ...st });
+  const rows = s => s.docs.map(d => ({ id: d.id, ...d.data() }));
+  const subs = [
+    onSnapshot(pcol("planFarms"), s => { st.farms = rows(s).sort((a, b) => a.name.localeCompare(b.name)); st.ready |= 1; send(); }, () => {}),
+    onSnapshot(pcol("planTeams"), s => { st.teams = rows(s).sort((a, b) => (a.order ?? 99) - (b.order ?? 99)); st.ready |= 2; send(); }, () => {}),
+    onSnapshot(pcol("jobTypes"), s => { st.types = rows(s).sort((a, b) => a.label.localeCompare(b.label)); st.ready |= 4; send(); }, () => {}),
+    isManager()
+      ? onSnapshot(pcol("planPerms"), s => { st.perms = Object.fromEntries(s.docs.map(d => [d.id, d.data().farms || {}])); send(); }, () => {})
+      : onSnapshot(pdoc("planPerms", state.user.uid), s => { st.perms = s.exists() ? { [state.user.uid]: s.data().farms || {} } : {}; send(); }, () => {})
+  ];
+  return () => subs.forEach(u => u());
+}
+// Rights of the signed-in person on a farm. Owner: everything. Managers with no row in the grid: everything (the grid can limit them).
+export function planRights(setup, farmId) {
+  const all = Object.fromEntries(PLAN_RIGHTS.map(([k]) => [k, true]));
+  if (isOwner()) return { ...all, teams: "all" };
+  const mine = setup?.perms?.[state.user.uid]?.[farmId];
+  if (!mine) return isManager() ? { ...all, teams: "all" } : { teams: [] };
+  return { ...(mine.rights || {}), teams: mine.teams || "all" };
+}
+export const planOn = setup => isManager() || Object.values(setup?.perms?.[state.user?.uid] || {}).some(f => f.rights?.view);
+export const saveTeam = (farmId, t) => setDoc(pdoc("planTeams", farmId + "_" + t.id), { ...t, farmId, updatedAt: serverTimestamp() }, { merge: true });
+export const saveJobType = (id, patch) => updateDoc(pdoc("jobTypes", id), { ...patch, updatedAt: serverTimestamp() });
+export const savePerms = (uid, farms) => setDoc(pdoc("planPerms", uid), { farms, updatedAt: serverTimestamp(), by: state.user.uid });
+export async function planBlocks(farmId) {
+  const s = await getDocs(query(pcol("planBlocks"), where("farmId", "==", farmId)));
+  return s.docs.map(d => d.data()).sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
+}
+export async function planHist(farmId, typeId) {
+  const s = await getDoc(pdoc("planHist", farmId + "_" + typeId));
+  return s.exists() ? s.data().blocks || {} : {};
+}
+// One-off setup from a JSON pack (owner): farm, teams, blocks, job types and history. Existing teams and job types keep their edits.
+export async function planSeed(p) {
+  if (!isOwner()) throw new Error("Owner only");
+  const f = p.farm, ops = [];
+  ops.push([pdoc("planFarms", f.id), { name: f.name, hoursPerDay: f.hoursPerDay, saturday: f.saturday, sections: f.sections }, true]);
+  const have = new Set((await getDocs(pcol("planTeams"))).docs.map(d => d.id));
+  p.teams.forEach(t => { if (!have.has(f.id + "_" + t.id)) ops.push([pdoc("planTeams", f.id + "_" + t.id), { ...t, farmId: f.id, active: true }, false]); });
+  p.blocks.forEach(b => ops.push([pdoc("planBlocks", f.id + "_" + b.code.replace(/\//g, "-")), { ...b, farmId: f.id }, false]));
+  const haveT = new Set((await getDocs(pcol("jobTypes"))).docs.map(d => d.id));
+  p.jobTypes.forEach(t => { if (!haveT.has(t.id)) ops.push([pdoc("jobTypes", t.id), t, false]); });
+  Object.entries(p.hist || {}).forEach(([code, blocks]) => { const t = p.jobTypes.find(x => x.code === code); if (t) ops.push([pdoc("planHist", f.id + "_" + t.id), { farmId: f.id, type: t.id, blocks }, false]); });
+  for (let i = 0; i < ops.length; i += 400) {
+    const b = writeBatch(db);
+    ops.slice(i, i + 400).forEach(([r, d, m]) => b.set(r, d, m ? { merge: true } : {}));
+    await b.commit();
+  }
+  return ops.length;
+}
