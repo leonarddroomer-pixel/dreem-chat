@@ -91,9 +91,15 @@ async function boot() {
   });
 }
 
+// v37: redrawing the same screen (e.g. after ticking a to-do) keeps the list where it was.
+let lastKey = "";
 function render() {
+  const key = [view.name, view.tab || "", view.id || "", todoView].join("|");
+  const keepTop = key === lastKey ? (document.getElementById("m")?.scrollTop || 0) : 0;
   ({ setup: drawSetup, login: drawLogin, home: drawHome, chat: drawChat, newGroup: drawNewGroup,
-     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe, vis: drawVis, involve: drawInvolve, event: drawEvent }[view.name] || (() => {}))();
+     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe, vis: drawVis, involve: drawInvolve, event: drawEvent, vocab: drawVocab, repeats: drawRepeats, report: drawReport }[view.name] || (() => {}))();
+  if (keepTop) { const m2 = document.getElementById("m"); if (m2) m2.scrollTop = keepTop; }
+  lastKey = key;
   drawSide();
 }
 function go(v) { if (rec && v.name !== "chat") { rec.cancel = true; rec.mr.stop(); } if (unsubMsgs && v.name !== "chat") { unsubMsgs(); unsubMsgs = null; } view = v; render(); }
@@ -166,13 +172,13 @@ function drawHome() {
   h(`<header><h1>${wide() ? wideTitle : "dreem Chat"}</h1><button id="upd" title="Update the app">⟳</button><button id="meBtn" title="Me">☰</button></header>
     ${tabsBar(tab)}
     ${offlineBar()}<main id="m"></main>
-    ${tab === "chats" && S.canCreateGroups() ? `<button class="fab" id="fab" title="New group">＋</button>` : ""}
+    ${["chats", "todo", "people"].includes(tab) ? `<button class="fab" id="fab" title="New to-do">＋</button>` : ""}
     <button class="ptt" id="ptt" title="Talk: send a message or add a to-do by voice" aria-label="Talk">${PTT_ICON}</button>`);
   document.getElementById("ptt").onclick = startTalk;
   wireTabs();
   document.getElementById("meBtn").onclick = () => push({ name: "me" });
   document.getElementById("upd").onclick = forceUpdate;
-  const fab = document.getElementById("fab"); if (fab) fab.onclick = () => push({ name: "newGroup", tab });
+  const fab = document.getElementById("fab"); if (fab) fab.onclick = () => push({ name: "newTask", tab: "todo", text: "" });
   const m = document.getElementById("m");
   if (tab === "chats") {
     // Archived groups are hidden; the owner can open them from the "Archived groups" row at the bottom.
@@ -187,8 +193,9 @@ function drawHome() {
     drawNotes(m);
   } else if (tab === "people") {
     const people = Object.values(S.state.staff).filter(p => p.active && p.uid !== me.uid).sort((a, b) => a.name.localeCompare(b.name));
-    m.innerHTML = (S.isManager() ? `<div class="pad"><button class="btn" id="wm">📍 Where's everyone</button></div>` : "") + people.map(p => `<div class="row" data-u="${p.uid}"><div class="av">${esc(initials(p.name))}</div><div class="t"><div class="n">${esc(p.name)}</div><div class="s">${esc((p.companyIds || []).join(", "))}</div></div></div>`).join("") || `<div class="pad small">No other people yet.</div>`;
+    m.innerHTML = (S.canCreateGroups() ? `<div class="pad" style="padding-bottom:0"><button class="btn sec" id="ng">👥 New group</button></div>` : "") + (S.isManager() ? `<div class="pad"><button class="btn" id="wm">📍 Where's everyone</button></div>` : "") + people.map(p => `<div class="row" data-u="${p.uid}"><div class="av">${esc(initials(p.name))}</div><div class="t"><div class="n">${esc(p.name)}</div><div class="s">${esc((p.companyIds || []).join(", "))}</div></div></div>`).join("") || `<div class="pad small">No other people yet.</div>`;
     const wm = document.getElementById("wm"); if (wm) wm.onclick = () => push({ name: "map", tab });
+    const ng = document.getElementById("ng"); if (ng) ng.onclick = () => push({ name: "newGroup", tab });
     m.querySelectorAll("[data-u]").forEach(r => r.onclick = async () => {
       try { const id = await S.openDirect(r.dataset.u); push({ name: "chat", id, tab: "chats" }); } catch (e) { toast(friendly(e)); }
     });
@@ -433,7 +440,7 @@ function drawMessages(list) {
 }
 
 // ---------- reply, forward, share ----------
-const nameOf = uid => uid === S.state.me?.uid ? "You" : S.state.staff[uid]?.name || "";
+const nameOf = uid => uid === "system" ? "📌 Reminder" : uid === S.state.me?.uid ? "You" : S.state.staff[uid]?.name || "";
 const replyFor = () => replyTo && replyTo.chatId === view.id ? replyTo.msg : null;
 const editFor = () => editing && editing.chatId === view.id ? editing.msg : null;
 function setReply(msg) {
@@ -684,10 +691,13 @@ async function talkQueueRun() {
   catch (e) { talkSave(item); talkClose(); }
 }
 window.addEventListener("online", () => setTimeout(talkQueueRun, 3000));
+// v37: read-back can be switched off (☰, or the tick box on the "About to do this" screen); saved per phone.
+const readBack = () => { try { return localStorage.getItem("dc-readback") !== "off"; } catch (e) { return true; } };
+const setReadBack = on => { try { localStorage.setItem("dc-readback", on ? "on" : "off"); } catch (e) {} };
 function say(text, then) {
   let done = false; const fin = () => { if (!done) { done = true; then && then(); } };
   try {
-    if (!window.speechSynthesis || !text) return fin();
+    if (!window.speechSynthesis || !text || !readBack()) return fin();
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text); u.lang = "en-ZA"; u.rate = 1.05;
     u.onend = fin; u.onerror = fin;
@@ -767,18 +777,41 @@ function talkConfirm(r) {
     document.getElementById("ptx").onclick = talkClose; document.getElementById("ptr").onclick = () => { talkClose(); startTalk(); };
     return;
   }
-  talk.acts = acts;
+  talk.acts = acts; talk.r = r;
+  talkShow(true);
+}
+// The "About to do this" screen. auto = read back + 5-second countdown; after an edit it waits for "Do it now".
+function talkShow(auto) {
+  const r = talk.r, acts = talk.acts;
   talkUI(`<div class="pt-box"><div class="pt-h">About to do this</div><div class="pt-list">${acts.map(a => `<div class="pt-act">${talkLine(a)}</div>`).join("")}</div>
-    ${r.transcript ? `<div class="pt-tx">You said: “${esc(r.transcript)}”</div>` : ""}<div class="pt-cd" id="ptc">Reading it back…</div>
-    <div class="pt-btns"><button class="pt-no big" id="ptx">Cancel</button><button class="pt-yes" id="pty">Do it now</button></div></div>`);
+    ${r.transcript && auto ? `<div class="pt-tx">You said: “${esc(r.transcript)}”</div>` : ""}<div class="pt-cd" id="ptc">${auto ? (readBack() ? "Reading it back…" : "") : "Changed – tap Do it now"}</div>
+    <label class="pt-rb"><input type="checkbox" id="ptrb" ${readBack() ? "checked" : ""}> 🔊 Read it back to me</label>
+    <div class="pt-btns"><button class="pt-no big" id="ptx">Cancel</button><button class="pt-no" id="pte">✏️ Edit</button><button class="pt-yes" id="pty">Do it now</button></div></div>`);
   document.getElementById("ptx").onclick = () => { say("Cancelled."); talkClose(); toast("Cancelled – nothing was sent"); };
   document.getElementById("pty").onclick = talkRun;
+  document.getElementById("pte").onclick = talkEdit;
+  document.getElementById("ptrb").onchange = e => { setReadBack(e.target.checked); if (!e.target.checked) try { speechSynthesis.cancel(); } catch (x) {} };
+  if (!auto) return;
   say(r.say || "Doing it now.", () => {
-    if (!talk || talk.running) return;
+    if (!talk || talk.running || talk.editing) return;
     let left = 5; const el = document.getElementById("ptc");
-    const step = () => { if (!talk || talk.running) return; if (left <= 0) return talkRun(); if (el) el.textContent = `Doing it in ${left}… tap Cancel to stop`; left--; talk.timer = setTimeout(step, 1000); };
+    const step = () => { if (!talk || talk.running || talk.editing) return; if (left <= 0) return talkRun(); if (el) el.textContent = `Doing it in ${left}… tap Cancel to stop`; left--; talk.timer = setTimeout(step, 1000); };
     step();
   });
+}
+// v37: fix words the AI got wrong before anything is sent (the countdown stops).
+function talkEdit() {
+  if (!talk) return;
+  talk.editing = true; clearTimeout(talk.timer); try { speechSynthesis.cancel(); } catch (e) {}
+  const field = a => a.type === "buy" ? "what" : "text";
+  const label = a => a.type === "message" ? "💬 Message" : a.type === "todo" ? "📌 To-do" : a.type === "buy" ? "🛒 Buy list" : "📝 Note";
+  talkUI(`<div class="pt-box"><div class="pt-h">Change the words</div><div class="pt-list">${talk.acts.map((a, i) => `<div class="pt-act"><div class="small"><b>${label(a)}</b></div><textarea class="pt-ed" data-i="${i}" rows="3">${esc(a[field(a)] || "")}</textarea></div>`).join("")}</div>
+    <div class="pt-btns"><button class="pt-no" id="ptx">Cancel</button><button class="pt-yes" id="pts">Done</button></div></div>`);
+  document.getElementById("ptx").onclick = () => { talkClose(); toast("Cancelled – nothing was sent"); };
+  document.getElementById("pts").onclick = () => {
+    document.querySelectorAll(".pt-ed").forEach(t => { const a = talk.acts[+t.dataset.i], v = t.value.trim(); if (v) a[field(a)] = v; });
+    talk.editing = false; talkShow(false);
+  };
 }
 async function talkRun() {
   if (!talk || talk.running) return;
@@ -812,6 +845,26 @@ async function talkRun() {
   talkUI(`<div class="pt-box"><div class="pt-h">${bad ? "Partly done" : "Done"}</div><div class="pt-list">${out.map(x => `<div class="pt-act">${esc(x)}</div>`).join("")}</div><div class="pt-btns"><button class="pt-yes" id="ptx">OK</button></div></div>`);
   document.getElementById("ptx").onclick = talkClose;
   if (!bad) talk.timer = setTimeout(talkClose, 2500);
+}
+
+// v37: print the open to-dos shown (own window, so the browser adds no address bar text). Grouped by person when
+// more than one person is in the list; tick boxes, due date, from / with, and a "Checked by" line.
+function printTodos(list, title) {
+  const nm = u => S.state.staff[u]?.name || "?", td = S.today();
+  const by = {}; list.forEach(t => (by[t.assignee] ||= []).push(t));
+  const groups = Object.keys(by).sort((a, b) => nm(a).localeCompare(nm(b)));
+  const rows = ts => ts.slice().sort((a, b) => String(a.due).localeCompare(String(b.due))).map(t => `<tr><td class="bx">☐</td><td>${esc(t.text)}${(t.involved || []).length ? `<div class="s">with ${esc(t.involved.map(nm).join(", "))}</div>` : ""}</td><td class="${t.due < td ? "late" : ""}">${esc(t.due || "")}${t.due < td ? " (late)" : ""}</td><td>${t.createdBy !== t.assignee ? esc(nm(t.createdBy)) : ""}</td></tr>`).join("");
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>
+    body{font:13px Arial,sans-serif;margin:18px;color:#111} h1{font-size:18px;margin:0 0 2px} h2{font-size:15px;margin:16px 0 4px;color:#1f5130}
+    .m{color:#666;font-size:12px;margin-bottom:8px} table{width:100%;border-collapse:collapse} th,td{border-bottom:1px solid #ccc;padding:6px 4px;text-align:left;vertical-align:top}
+    th{font-size:11px;color:#555} .bx{width:22px;font-size:16px} .late{color:#b42318;font-weight:bold} .s{color:#666;font-size:11px} .sig{margin-top:28px;font-size:12px}
+    @page{margin:12mm} h2{page-break-after:avoid} tr{page-break-inside:avoid}</style></head><body>
+    <h1>${esc(title)}</h1><div class="m">dreem Chat · printed ${new Date().toLocaleString([], { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })} · ${list.length} open</div>
+    ${groups.map(g => `${groups.length > 1 ? `<h2>${esc(nm(g))} (${by[g].length})</h2>` : ""}<table><tr><th></th><th>To-do</th><th>By</th><th>From</th></tr>${rows(by[g])}</table>`).join("") || "<p>Nothing open.</p>"}
+    <div class="sig">Checked by: ______________________ &nbsp; Date: ____________</div></body></html>`;
+  const w = window.open("", "_blank");
+  if (!w) return toast("Allow pop-ups for this app to print");
+  w.document.write(html); w.document.close(); w.focus(); setTimeout(() => w.print(), 300);
 }
 
 // ---------- calendar (v36) ----------
@@ -859,7 +912,7 @@ function drawCal(m) {
   m.innerHTML = calToggle() + (seeable.length ? `<div class="pad" style="padding-bottom:0"><select id="sc"><option value="mine">My calendar</option>${seeable.filter(u => S.state.staff[u]).sort((x, y) => S.state.staff[x].name.localeCompare(S.state.staff[y].name)).map(u => `<option value="${u}" ${taskScope === u ? "selected" : ""}>${esc(S.state.staff[u].name)}'s to-dos</option>`).join("")}</select></div>` : "")
     + `<div class="cbar"><button class="mini" id="cp">◀</button><b>${esc(title)}</b><button class="mini" id="cn">▶</button><span style="flex:1"></span>
       <button class="mini ${calMode === "week" ? "on" : ""}" id="cw">Week</button><button class="mini ${calMode === "month" ? "on" : ""}" id="cm">Month</button><button class="mini" id="ct">Today</button></div>`
-    + `<div class="cal">${body}</div>
+    + `<div class="cal ${calMode === "week" ? "wk" : "mo"}">${body}</div>
     <div class="pad"><button class="btn sec" id="ne">＋ New appointment</button><button class="btn sec" id="cl">🔗 Show this in Google / Outlook / iPhone calendar</button><div id="clb"></div></div>`;
   wireCalToggle(m);
   const sc = document.getElementById("sc"); if (sc) sc.onchange = () => { taskScope = sc.value; render(); };
@@ -966,13 +1019,15 @@ function drawTodo(m) {
   m.innerHTML = calToggle() + mail + (seeable.length ? `<div class="pad" style="padding-bottom:0"><select id="sc"><option value="mine">My to-do list</option>${seeable.map(u => `<option value="${u}" ${taskScope === u ? "selected" : ""}>${esc(nm(u))}'s to-dos</option>`).join("")}<option value="all" ${taskScope === "all" ? "selected" : ""}>Everyone I can see</option></select></div>` : "") +
     (showPf ? `<div class="chips pfc"><button data-pfs="all" class="${pfSel === "all" ? "on" : ""}">All</button>${S.PORTFOLIOS.map(([k, l]) => `<button data-pfs="${k}" class="${pfSel === k ? "on" : ""}">${k === "personal" ? "🔒 " : ""}${l}</button>`).join("")}${toCheck ? `<button data-pfs="check" class="${pfSel === "check" ? "on" : ""} chk">To check (${toCheck})</button>` : ""}</div>` : "") +
     `<div class="chips"><button data-ls="all" class="${listSel === "all" ? "on" : ""}">All</button>${lists.map(l => `<button data-ls="${l.id}" class="${listSel === l.id ? "on" : ""}">${esc(l.name)}</button>`).join("")}<button data-ls="none" class="${listSel === "none" ? "on" : ""}">No list</button>${shipChip()}${S.canCreateGroups() ? `<button id="nl">＋ New list</button>` : ""}</div>` +
-    `<div class="pad" style="padding-bottom:4px;padding-top:4px"><button class="btn sec" id="nt" style="margin-top:6px">＋ New to-do</button></div>` +
+    `<div class="pad tdbar" style="padding-bottom:4px;padding-top:4px"><button class="btn sec" id="nt" style="margin-top:6px">＋ New to-do</button><button class="btn sec" id="tpr" title="Print this list">🖨 Print</button><button class="btn sec" id="trp" title="To-dos that come back every week or month">🔁 Repeating</button></div>` +
     `<div class="sect">Open (${open.length})</div>` + (openHtml() || `<div class="pad small">Nothing open. Tap a message in a chat to add it here.</div>`) +
     (involvedIn.length ? `<div class="sect">Involved – someone else is responsible (${involvedIn.length})</div>` + involvedIn.map(row).join("") : "") +
     (done.length ? `<div class="sect">Done</div>` + done.map(row).join("") : "");
   const sc = document.getElementById("sc"); if (sc) sc.onchange = () => { taskScope = sc.value; render(); };
   m.querySelectorAll("[data-pfs]").forEach(b => b.onclick = () => { pfSel = b.dataset.pfs; render(); });
   wireCalToggle(m);
+  document.getElementById("trp").onclick = () => push({ name: "repeats", tab: "todo" });
+  document.getElementById("tpr").onclick = () => printTodos(open, taskScope === "mine" ? "My to-do list" : taskScope === "all" ? "Everyone's to-dos" : (S.state.staff[taskScope]?.name || "") + "'s to-dos");
   const sugOf = id => emailSugs.find(x => x.id === id);
   m.querySelectorAll("[data-esa]").forEach(b => b.onclick = async () => { b.disabled = true; try { await S.addEmailSug(sugOf(b.dataset.esa)); toast("Added to your to-do list"); } catch (e) { toast(friendly(e)); b.disabled = false; } });
   m.querySelectorAll("[data-esn]").forEach(b => b.onclick = async () => { try { await S.closeEmailSug(sugOf(b.dataset.esn), "no"); } catch (e) { toast(friendly(e)); } });
@@ -1038,12 +1093,36 @@ function drawNewTask() {
     <label>Also involved (optional) – they see it, get told and can reply</label><div class="invl" id="ti">${people.map(p => `<label class="chk"><input type="checkbox" value="${p.uid}" ${(view.involved || []).includes(p.uid) ? "checked" : ""}>${esc(p.uid === me.uid ? "Me" : p.name.split(" ")[0])}</label>`).join("")}</div>
     ${S.isOwner() ? `<label>Portfolio</label><select id="tp"><option value="">Auto (from the business)</option>${S.PORTFOLIOS.map(([k, l]) => `<option value="${k}" ${view.portfolio === k ? "selected" : ""}>${l}${k === "personal" ? " – only you see it (your own to-dos)" : ""}</option>`).join("")}</select>` : ""}
     <label>List</label><select id="tl"><option value="">No list</option>${lists.map(l => `<option value="${l.id}" ${view.listId === l.id ? "selected" : ""}>${esc(l.name)}</option>`).join("")}</select>
-    <label>By when</label><input id="td" type="date" value="${esc(view.due || S.today())}" style="width:100%;padding:10px;font:inherit;border:1px solid #ccc;border-radius:8px">
+    <label>Repeat</label><select id="rp"><option value="">Just once</option><option value="workday">Every working day</option><option value="weekly">Every week</option><option value="monthly">Every month on a date</option><option value="monthEnd">Last working day of the month</option><option value="yearly">Every year</option></select>
+    <div id="rpo" hidden><div id="rpw"><label>Day</label><select id="rpd"></select></div><div id="rpm"><label>Month</label><select id="rpmo">${["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"].map((x, i) => `<option value="${i + 1}">${x}</option>`).join("")}</select></div>
+      <label>Put it on the to-do list how many days before?</label><input id="rpl" type="number" min="0" max="60" value="3" style="width:100%;padding:10px;font:inherit;border:1px solid #ccc;border-radius:8px">
+      <div class="small">It shows on the to-do list (and gets a push) that many days before, with the due date. The next one comes after that.</div></div>
+    <div id="tdw"><label>By when</label><input id="td" type="date" value="${esc(view.due || S.today())}" style="width:100%;padding:10px;font:inherit;border:1px solid #ccc;border-radius:8px"></div>
     <button class="btn" id="go">Add to to-do list</button><div class="err" id="e"></div>
     ${chat ? `<div class="small" style="margin-top:10px">A note is posted in the chat, and a "finished" message when it is ticked off.</div>` : ""}</main>`);
   document.getElementById("bk").onclick = () => history.back();
+  const rpS = document.getElementById("rp"), rpD = document.getElementById("rpd");
+  const rpSet = () => {
+    const f = rpS.value, wdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+    document.getElementById("rpo").hidden = !f; document.getElementById("tdw").hidden = !!f;
+    document.getElementById("rpw").hidden = !(f === "weekly" || f === "monthly" || f === "yearly");
+    document.getElementById("rpm").hidden = f !== "yearly";
+    const want = f === "weekly" ? wdays.map((d, i) => [i + 1, d]) : Array.from({ length: 31 }, (_, i) => [i + 1, String(i + 1)]);
+    if (rpD.dataset.k !== (f === "weekly" ? "w" : "d")) { rpD.innerHTML = want.map(([v, l]) => `<option value="${v}">${l}</option>`).join(""); rpD.dataset.k = f === "weekly" ? "w" : "d"; }
+    document.getElementById("go").textContent = f ? "Save repeating to-do" : "Add to to-do list";
+  };
+  rpS.onchange = rpSet;
+  if (view.repeat) { rpS.value = "monthEnd"; rpSet(); }
   document.getElementById("go").onclick = async ev => {
     ev.target.disabled = true;
+    if (rpS.value) {
+      try {
+        await S.addRepeat({ text: document.getElementById("tt").value, assignee: document.getElementById("ta").value, involved: [...document.querySelectorAll("#ti input:checked")].map(i => i.value),
+          portfolio: document.getElementById("tp")?.value || "", listId: document.getElementById("tl").value, freq: rpS.value, day: rpD.value, month: document.getElementById("rpmo").value, lead: document.getElementById("rpl").value });
+        toast("Saved – it will show on the to-do list before each due date"); history.back();
+      } catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
+      return;
+    }
     const sug = view.emailSugId && emailSugs.find(x => x.id === view.emailSugId);
     const f = { text: document.getElementById("tt").value, assignee: document.getElementById("ta").value, due: document.getElementById("td").value, listId: document.getElementById("tl").value, portfolio: document.getElementById("tp")?.value || "", involved: [...document.querySelectorAll("#ti input:checked")].map(i => i.value) };
     try { if (sug) await S.addEmailSug(sug, f); else await S.createTask({ chat, msgId: view.msgId, ...f }); if (view.sgId) S.dismissSuggestion({ id: view.sgId }).catch(() => {}); toast("Added to the to-do list"); history.back(); }
@@ -1322,7 +1401,8 @@ async function drawEditStaff() {
     <label>Extra responsibilities (the AI gives matching to-dos to this person)</label><input id="du" type="text" maxlength="200" placeholder="e.g. Packshed, packing, QC" value="${esc(p.duties || "")}">
     <label>Business</label>${comps.map(c => `<div class="check" style="padding-left:0"><input type="checkbox" data-co="${c.id}" ${(p.companyIds || []).includes(c.id) ? "checked" : ""}> ${esc(c.name)}</div>`).join("")}
     ${own ? "" : `<label>Role</label><select id="r"><option value="member">Member</option><option value="manager" ${p.role === "manager" ? "selected" : ""}>Manager</option></select>
-    <div class="check" style="padding-left:0"><input type="checkbox" id="cg" ${p.canCreateGroups ? "checked" : ""}> Can create groups</div>`}
+    <div class="check" style="padding-left:0"><input type="checkbox" id="cg" ${p.canCreateGroups ? "checked" : ""}> Can create groups</div>
+    <div class="check" style="padding-left:0"><input type="checkbox" id="rpx" ${p.reports ? "checked" : ""}> Can see the team report (managers always can)</div>`}
     <button class="btn" id="sv">Save</button>
     ${own ? "" : `<button class="btn red" id="ac">${p.active ? "Deactivate (blocks sign-in)" : "Reactivate"}</button>`}
     ${own ? "" : `<label>Forgot their PIN? Set a new 6-digit PIN</label><input id="np" type="password" inputmode="numeric" maxlength="6"><button class="btn sec" id="rp">Set new PIN</button>`}
@@ -1331,7 +1411,7 @@ async function drawEditStaff() {
   document.getElementById("bk").onclick = () => history.back();
   document.getElementById("sv").onclick = async () => {
     const patch = { name: val("n"), duties: val("du").slice(0, 200), companyIds: [...document.querySelectorAll("[data-co]:checked")].map(x => x.dataset.co) };
-    if (!own) { patch.role = document.getElementById("r").value; patch.canCreateGroups = document.getElementById("cg").checked; }
+    if (!own) { patch.role = document.getElementById("r").value; patch.canCreateGroups = document.getElementById("cg").checked; patch.reports = document.getElementById("rpx").checked; }
     try { await S.updateStaff(p.uid, patch); toast("Saved"); history.back(); } catch (e) { document.getElementById("e").textContent = friendly(e); }
   };
   const rp = document.getElementById("rp");
@@ -1353,8 +1433,11 @@ function drawMe() {
     <label>New 6-digit PIN</label><input id="p" type="password" inputmode="numeric" maxlength="6">
     <button class="btn sec" id="cp">Change my PIN</button>
     ${S.isOwner() ? `<button class="btn sec" id="adm">⚙️ Admin – staff</button>` : ""}
+    ${S.canSeeReport() ? `<button class="btn sec" id="rpt">📊 Team report</button>` : ""}
+    ${S.isManager() ? `<button class="btn sec" id="voc">📖 Word list for the AI</button>` : ""}
     <button class="btn sec" id="nt">Turn on notifications</button>
     <button class="btn sec" id="snd">${soundsOn() ? "🔔 Sounds on – tap to turn off" : "🔕 Sounds off – tap to turn on"}</button>
+    <button class="btn sec" id="rbk">${readBack() ? "🔊 Talk button reads back – tap to turn off" : "🔇 Talk button doesn't read back – tap to turn on"}</button>
     <button class="btn sec" id="sl">📍 Share my location now</button>
     <div class="small" style="margin:6px 0 10px">This is a work phone: while the app is open between 05:00 and 20:00 it shares its location with management, and managers can ask for it (see the Location Policy).</div>
     <button class="btn sec" id="up2">⟳ Update the app</button><div class="small" id="ver" style="text-align:center;margin-top:6px"></div>
@@ -1363,12 +1446,15 @@ function drawMe() {
   const adm = document.getElementById("adm"); if (adm) adm.onclick = () => go({ name: "home", tab: "admin" });
   document.getElementById("cp").onclick = async () => { try { await S.changeMyPin(val("p")); toast("PIN changed"); } catch (e) { document.getElementById("e").textContent = friendly(e.code?.includes("requires-recent-login") ? { message: "Sign out and in again, then change your PIN." } : e); } };
   document.getElementById("nt").onclick = () => askNotify(true);
+  const rpt = document.getElementById("rpt"); if (rpt) rpt.onclick = () => push({ name: "report" });
+  const voc = document.getElementById("voc"); if (voc) voc.onclick = () => push({ name: "vocab" });
   document.getElementById("snd").onclick = ev => {
     const on = !soundsOn();
     try { localStorage.setItem("dc-sounds", on ? "on" : "off"); } catch (e) {}
     ev.target.textContent = on ? "🔔 Sounds on – tap to turn off" : "🔕 Sounds off – tap to turn on";
     if (on) sound("sent");
   };
+  document.getElementById("rbk").onclick = ev => { const on = !readBack(); setReadBack(on); ev.target.textContent = on ? "🔊 Talk button reads back – tap to turn off" : "🔇 Talk button doesn't read back – tap to turn on"; };
   document.getElementById("sl").onclick = answerLocate;
   document.getElementById("up2").onclick = forceUpdate;
   caches.keys().then(k => { const v = k.find(x => x.startsWith("dreem-chat-")); document.getElementById("ver").textContent = v ? "Version " + v.replace("dreem-chat-", "") : ""; }).catch(() => {});
@@ -1502,3 +1588,91 @@ function drawMap() {
 }
 
 boot();
+
+// ---------- v37: repeating to-dos ----------
+let repeats = [], unsubRep = null;
+function drawRepeats() {
+  if (!unsubRep) unsubRep = S.watchRepeats(l => { repeats = l; if (view.name === "repeats") drawRepeats(); });
+  const me = S.state.me.uid, nm = u => u === me ? "You" : S.state.staff[u]?.name || "?";
+  const canEdit = r => S.isOwner() || r.createdBy === me;
+  const list = repeats.slice().sort((a, b) => (b.active - a.active) || nm(a.assignee).localeCompare(nm(b.assignee)) || a.text.localeCompare(b.text));
+  h(`<header><button id="bk">←</button><h1>🔁 Repeating to-dos</h1></header><main id="m">
+    <div class="pad"><button class="btn" id="nr">＋ New repeating to-do</button>
+    <div class="small" style="margin-top:6px">Each one is put on the person's to-do list a few days before it is due, so it is where they look every day – not only on the calendar.</div></div>
+    ${list.map(r => `<div class="row" style="align-items:flex-start;${r.active ? "" : "opacity:.55"}"><div class="t"><div class="n">${esc(r.text)}</div>
+      <div class="s">${esc(nm(r.assignee))} · ${esc(S.repeatWords(r))}${r.lastDue ? " · last: " + esc(r.lastDue) : ""}${r.active ? "" : " · stopped"}</div>
+      ${canEdit(r) ? `<div style="margin-top:6px"><button class="mini" data-rpa="${r.id}">${r.active ? "⏸ Stop" : "▶ Start again"}</button> <button class="mini no" data-rpx="${r.id}">🗑 Delete</button></div>` : ""}</div></div>`).join("") || `<div class="pad small">No repeating to-dos yet.</div>`}</main>`);
+  document.getElementById("bk").onclick = () => history.back();
+  document.getElementById("nr").onclick = () => push({ name: "newTask", tab: "todo", text: "", repeat: true });
+  document.querySelectorAll("[data-rpa]").forEach(b => b.onclick = async () => { const r = repeats.find(x => x.id === b.dataset.rpa); try { await S.setRepeatActive(r.id, !r.active); } catch (e) { toast(friendly(e)); } });
+  document.querySelectorAll("[data-rpx]").forEach(b => b.onclick = async () => { if (!confirm("Delete this repeating to-do? To-dos already on the list stay.")) return; try { await S.deleteRepeat(b.dataset.rpx); } catch (e) { toast(friendly(e)); } });
+}
+
+// ---------- v37: word list for the AI (owner and managers) ----------
+let vocab = null, unsubVoc = null;
+function drawVocab() {
+  if (!unsubVoc) unsubVoc = S.watchVocab(l => { const first = vocab === null; vocab = l; if (view.name === "vocab" && first) drawVocab(); });
+  const items = vocab || [];
+  h(`<header><button id="bk">←</button><h1>📖 Word list</h1></header><main class="pad">
+    <div class="small">Words the AI keeps getting wrong when it writes down what people say (names, slang, farm or shop words). Left: what it writes or what people say. Right: what it means / how to write it. Used by the red talk button, voice notes and to-do suggestions.</div>
+    <div id="vl">${items.map((x, i) => vrow(x, i)).join("")}</div>
+    <button class="btn sec" id="va">＋ Add a word</button>
+    <button class="btn" id="vs">Save</button><div class="err" id="e"></div></main>`);
+  function vrow(x, i) { return `<div class="vrow" style="display:flex;gap:6px;margin-top:8px"><input data-vh placeholder="e.g. Natalja" value="${esc(x.heard || "")}" style="flex:1"><span style="align-self:center">=</span><input data-vm placeholder="e.g. Natasha" value="${esc(x.means || "")}" style="flex:1"><button class="mini no" data-vx="${i}" title="Remove">✕</button></div>`; }
+  const wireX = () => document.querySelectorAll("[data-vx]").forEach(b => b.onclick = () => b.closest(".vrow").remove());
+  wireX();
+  document.getElementById("bk").onclick = () => history.back();
+  document.getElementById("va").onclick = () => { document.getElementById("vl").insertAdjacentHTML("beforeend", vrow({}, Date.now())); wireX(); document.querySelector("#vl .vrow:last-child [data-vh]").focus(); };
+  document.getElementById("vs").onclick = async ev => {
+    const list = [...document.querySelectorAll("#vl .vrow")].map(r => ({ heard: r.querySelector("[data-vh]").value.trim().slice(0, 60), means: r.querySelector("[data-vm]").value.trim().slice(0, 80) })).filter(x => x.heard && x.means);
+    ev.target.disabled = true;
+    try { await S.saveVocab(list); toast("Saved – the AI uses it from now on"); history.back(); } catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
+  };
+}
+
+// ---------- v37: team report (owner, managers, people allowed in Admin) ----------
+let repPeriod = "week", repData = null;
+function repRange(p) {
+  const t = S.today(), d = new Date(t + "T12:00:00"), f = x => x.toLocaleDateString("en-CA");
+  const dow = (d.getDay() + 6) % 7; // 0 = Monday
+  if (p === "week") { const a = new Date(d); a.setDate(d.getDate() - dow); return [f(a), t]; }
+  if (p === "lastweek") { const a = new Date(d); a.setDate(d.getDate() - dow - 7); const b = new Date(a); b.setDate(a.getDate() + 6); return [f(a), f(b)]; }
+  if (p === "month") return [t.slice(0, 8) + "01", t];
+  const a = new Date(d); a.setDate(d.getDate() - 29); return [f(a), t];
+}
+async function drawReport() {
+  const periods = [["week", "This week"], ["lastweek", "Last week"], ["month", "This month"], ["30", "Last 30 days"]];
+  h(`<header><button id="bk">←</button><h1>📊 Team report</h1></header><main id="m">
+    <div class="chips">${periods.map(([k, l]) => `<button data-rp="${k}" class="${repPeriod === k ? "on" : ""}">${l}</button>`).join("")}<button id="rpp">🖨 Print</button></div>
+    <div id="rpb" class="pad small">Working it out…</div></main>`);
+  document.getElementById("bk").onclick = () => history.back();
+  document.querySelectorAll("[data-rp]").forEach(b => b.onclick = () => { repPeriod = b.dataset.rp; repData = null; drawReport(); });
+  document.getElementById("rpp").onclick = () => repData && printReport(repData);
+  const [from, to] = repRange(repPeriod);
+  try { if (!repData || repData.from !== from || repData.to !== to) repData = await S.teamReport(from, to); }
+  catch (e) { const b = document.getElementById("rpb"); if (b) b.textContent = friendly(e); return; }
+  const b = document.getElementById("rpb"); if (!b || view.name !== "report") return;
+  b.className = ""; b.innerHTML = reportHtml(repData, false);
+}
+function reportHtml(r, forPrint) {
+  const late = p => p.done ? Math.round(p.doneLate / p.done * 100) : 0;
+  const flag = p => p.overdue >= 3 || p.notSeen >= 3 || (p.done >= 3 && late(p) >= 50);
+  const num = (n, bad) => `<td style="text-align:right${bad ? ";color:#c62828;font-weight:600" : ""}">${n}</td>`;
+  const ppl = r.people.filter(p => p.given || p.received || p.done || p.open || p.msgs || p.involvedIn);
+  const tbl = `<table class="rpt"><thead><tr><th>Person</th><th>Gave others</th><th>Got from others</th><th>Involved in</th><th>Done</th><th>Done late</th><th>Avg days to finish</th><th>Open</th><th>Overdue</th><th>Not "Got it"</th><th>Messages</th></tr></thead><tbody>${ppl.map(p => `<tr><td>${flag(p) ? "⚠️ " : ""}${esc(p.name)}</td>${num(p.given)}${num(p.received)}${num(p.involvedIn)}${num(p.done)}${num(p.doneLate + (p.done ? ` (${late(p)}%)` : ""), p.done >= 3 && late(p) >= 50)}${num(p.avgDays ?? "–")}${num(p.open)}${num(p.overdue, p.overdue >= 3)}${num(p.notSeen, p.notSeen >= 3)}${num(p.msgs)}</tr>`).join("")}</tbody></table>`;
+  const pairs = r.pairs.length ? `<table class="rpt"><thead><tr><th>From</th><th>To</th><th>To-dos given</th></tr></thead><tbody>${r.pairs.map(x => `<tr><td>${esc(x.from)}</td><td>${esc(x.to)}</td>${num(x.n)}</tr>`).join("")}</tbody></table>` : `<div class="small">Nobody gave anyone a to-do in this period.</div>`;
+  const inv = r.involved.length ? `<table class="rpt"><thead><tr><th>Made by</th><th>Brought in</th><th>To-dos</th></tr></thead><tbody>${r.involved.map(x => `<tr><td>${esc(x.from)}</td><td>${esc(x.to)}</td>${num(x.n)}</tr>`).join("")}</tbody></table>` : `<div class="small">Nobody was brought in on someone else's to-do.</div>`;
+  const od = r.people.filter(p => p.overdueList.length || p.notSeenList.length).map(p => `<h4 style="margin:12px 0 4px">${esc(p.name)}</h4>` +
+    p.overdueList.map(t => `<div class="small">⏰ <b>${esc(t.due)}</b> ${esc(t.text)}${t.from ? " – from " + esc(t.from) : ""}</div>`).join("") +
+    p.notSeenList.filter(t => !p.overdueList.some(o => o.text === t.text)).map(t => `<div class="small">👀 not "Got it": ${esc(t.text)}${t.from ? " – from " + esc(t.from) : ""}</div>`).join("")).join("") || `<div class="small">Nothing overdue. 👍</div>`;
+  return `<div class="${forPrint ? "" : "pad"}"><div class="small">${esc(r.from)} to ${esc(r.to)}. Counts are for to-dos made or finished in this period; Open and Overdue are as of today. ⚠️ = 3+ overdue, 3+ not "Got it", or half or more finished late. Private to-dos are left out.</div>
+    <h3>Each person</h3><div style="overflow-x:auto">${tbl}</div>
+    <h3>Who gives to-dos to whom</h3>${pairs}
+    <h3>Who brings whom in</h3>${inv}
+    <h3>Overdue and not seen</h3>${od}</div>`;
+}
+function printReport(r) {
+  const w = window.open("", "_blank"); if (!w) return toast("Allow pop-ups to print.");
+  w.document.write(`<!doctype html><html><head><title>Team report ${esc(r.from)} – ${esc(r.to)}</title><style>body{font:12px system-ui,sans-serif;margin:16px}h1{font-size:18px;margin:0 0 6px}h3{font-size:14px;margin:16px 0 6px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #bbb;padding:3px 5px;text-align:left}th{background:#eee}.small{color:#444}@page{margin:12mm}</style></head><body><h1>dreem Team report</h1>${reportHtml(r, true)}<p style="margin-top:20px">Checked by: ____________________ &nbsp; Date: ____________</p></body></html>`);
+  w.document.close(); setTimeout(() => { w.focus(); w.print(); }, 300);
+}
