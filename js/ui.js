@@ -775,7 +775,7 @@ const talkLine = a => {
   const nm = u => u === S.state.me.uid ? "me" : S.state.staff[u]?.name || "?";
   if (a.type === "message") return `💬 <b>To ${esc(a.chatId ? S.chatTitle(S.state.chats.find(c => c.id === a.chatId) || {}) : nm(a.person))}:</b> ${esc(a.text)}`;
   if (a.type === "todo") return `📌 <b>To-do for ${esc(nm(a.assignee))}</b>${a.involved?.length ? " (with " + esc(a.involved.map(nm).join(", ")) + ")" : ""}: ${esc(a.text)}${a.due ? ` · <span class="small">by ${esc(a.due)}</span>` : ""}`;
-  if (a.type === "buy") return `🛒 <b>Buy list:</b> ${esc(a.what)}${a.qty ? " × " + esc(a.qty) : ""}${a.urgent ? " (urgent)" : ""}`;
+  if (a.type === "buy") return `🛒 <b>Buy list${a.list && S.state.buyLists?.[a.list] ? " – " + esc(S.state.buyLists[a.list].name) : ""}:</b> ${esc(a.what)}${a.qty ? " × " + esc(a.qty) : ""}${a.urgent ? " (urgent)" : ""}`;
   if (a.type === "note") return `📝 <b>Note${a.remindAt ? " – remind " + esc(a.remindAt.replace("T", " ")) : ""}:</b> ${esc(a.text)}`;
   return "";
 };
@@ -842,7 +842,7 @@ async function talkRun() {
         await S.createTask({ chat: link ? link.chat : null, msgId: link ? link.msgId : null, text: a.text, assignee: a.assignee, due: a.due || "", listId: "", portfolio: a.portfolio || "", involved: a.involved || [] });
         out.push("✓ To-do added for " + (a.assignee === S.state.me.uid ? "you" : S.state.staff[a.assignee]?.name || "?"));
       } else if (a.type === "buy") {
-        await S.createBuy({ chat: null, what: a.what, qty: a.qty || "", forr: a.forr || "", urgent: !!a.urgent, notes: "", buyer: a.buyer || "" });
+        await S.createBuy({ chat: null, what: a.what, qty: a.qty || "", forr: a.forr || "", urgent: !!a.urgent, notes: "", buyer: a.buyer || "", listId: a.list && S.buyLevel(a.list) >= 2 ? a.list : undefined });
         out.push("✓ Added to the buy list");
       } else if (a.type === "note") {
         await S.saveNote(null, { text: a.text, remindAt: a.remindAt || "" });
@@ -1791,6 +1791,19 @@ const curFarm = () => plan.farms.find(f => f.id === planFarm) || plan.farms[0] |
 const farmPick = () => plan.farms.length > 1 ? `<select id="pfm" style="margin-left:8px">${plan.farms.map(f => `<option value="${f.id}" ${f.id === curFarm()?.id ? "selected" : ""}>${esc(f.name)}</option>`).join("")}<option value="">All farms</option></select>` : "";
 function wireFarmPick() { const e = document.getElementById("pfm"); if (e) e.onchange = () => { planFarm = e.value; render(); }; }
 let planSub = null, planTodoPf = "fruit", rolledKey = "", planWeek = 0, pjobs = [], unsubPJ = null, pjFarm = null, pBlocks = [], pBlkFarm = null, planTeamSel = "mine", pjDraft = null;
+// v43: per-block history (planHist, managers / "See history") and TMS hours (planActuals) for estimates, budget and reports.
+let histCache = {}, histOK = false, acts = [], unsubAct = null, actFarm = null;
+function histFor(f, type) {
+  if (!histOK || !type) return null;
+  const k = f.id + "_" + type;
+  if (!(k in histCache)) { histCache[k] = null; S.planHist(f.id, type).then(h => { histCache[k] = h; if (view.tab === "plan" && !planDirty) render(); }).catch(() => {}); }
+  return histCache[k];
+}
+function ensureActs(f, r) {
+  if (!(r.history || r.report) || actFarm === f.id) return;
+  if (unsubAct) unsubAct();
+  actFarm = f.id; unsubAct = S.watchActuals(f.id, l => { acts = l; if (view.name === "home" && view.tab === "plan" && !planDirty) render(); });
+}
 function ensurePlanData(f) {
   if (pjFarm !== f.id) {
     if (unsubPJ) unsubPJ();
@@ -1806,11 +1819,15 @@ function jobName(j) {
   return esc(j.title || [t?.label, where].filter(Boolean).join(" · "));
 }
 function estText(j, f, r) {
-  const e = S.planEstimate(j, plan, pBlocks, f);
-  if (!e) return "";
-  if (!e.days) return r.history ? `≈ ${Math.round(e.mh)} man-hours` : "";
+  const e = S.planEstimate(j, plan, pBlocks, f, histFor(f, j.type));
+  const a = r.history ? S.jobActual(j, acts, f) : null;
+  const act = a ? ` · TMS so far: ${Math.round(a.mh)} MH` : "";
+  if (!e) return a ? act.slice(3) : "";
+  if (!e.days) return r.history ? `≈ ${Math.round(e.mh)} man-hours${act}` : "";
   const d = e.days < 0.75 ? (e.hours <= 5 ? "half a day" : "about 1 day") : `about ${Math.round(e.days * 2) / 2} day${e.days >= 1.25 ? "s" : ""}`;
-  return r.history ? `≈ ${Math.round(e.mh)} MH (${e.target} MH/ha × ${e.ha.toFixed(2)} ha) ÷ ${e.ppl} people ÷ ${e.hpd} h = ${d}` : `Should take ${d}`;
+  const src = e.fromHist ? (e.fromHist === e.nBlocks ? "own block history" : `${e.fromHist} of ${e.nBlocks} blocks from own history`) : `${e.target} MH/ha`;
+  const need = (j.len || 1) > 0 && e.left ? ` · to finish in ${j.len || 1} day${(j.len || 1) > 1 ? "s" : ""}: ${e.needPpl(j.len || 1)} people` : "";
+  return r.history ? `≈ ${Math.round(e.mh)} MH (${Math.round(e.rate)} MH/ha × ${e.ha.toFixed(2)} ha, ${src}) ÷ ${e.ppl} people ÷ ${e.hpd} h = ${d}${need}${act}` : `Should take ${d}`;
 }
 const PROG = ["Not yet", "¼", "½", "¾", "Done"];
 function weekDates(f) {
@@ -1828,10 +1845,11 @@ function drawPlan(m) {
   }
   ensurePlanData(f);
   const r = S.planRights(plan, f.id);
+  histOK = !!(r.history || S.isManager()); ensureActs(f, r);
   if (!planSub) planSub = wide() && r.plan ? "grid" : "week";
   if (planSub === "grid" && !wide()) planSub = "week";
   if (r.plan) rollOver(f);
-  const subs = [...(wide() && r.view ? [["grid", "Week planner"]] : []), ["week", "My week"], ["list", "Job list"], ["setup", "Setup"]];
+  const subs = [...(wide() && r.view ? [["grid", "Week planner"]] : []), ["week", "My week"], ["list", "Job list"], ...(r.history || r.report ? [["hours", "Hours & report"]] : []), ["setup", "Setup"]];
   m.innerHTML = `<div class="pad" style="padding-bottom:0"><div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px"><h2 style="margin:0">Planner</h2>${farmPick() || `<span class="small" style="margin-left:8px">${esc(f.name)}</span>`}</div></div>
     <div class="chips">${subs.map(([k, l]) => `<button data-ps="${k}" class="${planSub === k ? "on" : ""}">${l}</button>`).join("")}</div><div id="pbody"></div>`;
   wireFarmPick();
@@ -1841,7 +1859,77 @@ function drawPlan(m) {
   if (planSub === "grid") drawPlanGrid(pb, f, r);
   else if (planSub === "week") drawPlanWeek(pb, f, r);
   else if (planSub === "list") drawPlanList(pb, f, r);
+  else if (planSub === "hours") drawPlanHours(pb, f, r);
   else drawPlanSetup(pb, f, r);
+}
+
+// ---------- v43: Hours & report – TMS hours, Friday week report, season view ----------
+let tmsDraft = null;
+function drawPlanHours(pb, f, r) {
+  const days = weekDates(f), from = days[0], to = days[days.length - 1], hpd = +f.hoursPerDay || 9;
+  const wk = acts.filter(a => a.date >= from && a.date <= to);
+  const lbl = id => typeOf(id)?.label || id;
+  const jobs = pjobs.filter(j => !j.anytime && j.day && S.planDays(j, f).some(d => d >= from && d <= to) || (j.rolledFrom && j.rolledFrom <= to && j.day >= from));
+  const jrows = jobs.map(j => ({ j, e: S.planEstimate(j, plan, pBlocks, f, histFor(f, j.type)), a: S.jobActual(j, acts, f) }));
+  const byType = {};
+  wk.forEach(a => a.rows.forEach(x => { const k = x.type || x.code, o = byType[k] ||= { k, label: x.type ? lbl(x.type) : x.code, mh: 0, blocks: new Set(), onJob: 0 }; o.mh += x.mh; if (x.block) o.blocks.add(x.block); }));
+  jrows.forEach(({ a, j }) => { if (a && byType[j.type]) byType[j.type].onJob += a.mh; });
+  const tRows = Object.values(byType).sort((a, b) => b.mh - a.mh), tTot = tRows.reduce((s, x) => s + x.mh, 0);
+  const cur = S.seasonOf(), prev = (() => { const y = +cur.slice(0, 4) - 1; return `${y}/${String((y + 1) % 100).padStart(2, "0")}`; })();
+  const haOf = c => +pBlocks.find(b => b.code === c)?.ha || 0;
+  const seasonStart = cur.slice(0, 4) + "-06-01";
+  const season = plan.types.filter(x => x.plan).map(x => {
+    const h = histFor(f, x.id) || {};
+    let curMh = 0, prevMh = 0, prevHa = 0;
+    for (const [b, s] of Object.entries(h)) { const ha = haOf(b); if (s[cur]) curMh += s[cur] * ha; if (s[prev]) { prevMh += s[prev] * ha; prevHa += ha; } }
+    const tms = acts.filter(a => a.date >= seasonStart).reduce((s, a) => s + a.rows.filter(y => y.type === x.id).reduce((q, y) => q + y.mh, 0), 0);
+    const budget = x.target && prevHa ? x.target * prevHa : 0;
+    return { x, curMh, prevMh, prevHa, tms, budget };
+  }).filter(s => s.curMh || s.prevMh || s.tms).sort((a, b) => b.prevMh - a.prevMh);
+  const n = v => Math.round(v).toLocaleString("en-ZA");
+  pb.innerHTML = `<div class="pad">
+    ${S.isManager() ? `<div style="background:#fff;border:1px solid #e1e7e2;border-radius:12px;padding:10px 12px;margin-bottom:10px">
+      <b>📥 TMS hours</b> <span class="small">– the "Hours And Clocking" CSV from TMS (Brian emails it). Loading a day again replaces it.</span>
+      <div style="margin-top:6px"><input type="file" id="tmsf" accept=".csv,text/csv" multiple></div>
+      ${tmsDraft ? `<div class="small" style="margin-top:6px">${tmsDraft.days.map(d => `<b>${dayLabel(d.date)}</b>: ${d.people} people, ${n(d.rows.reduce((s, x) => s + x.mh, 0))} h on ${new Set(d.rows.map(x => x.code)).size} activities${d.rows.some(x => !x.type) ? ` (not matched to a job type: ${[...new Set(d.rows.filter(x => !x.type).map(x => x.code))].map(esc).join(", ")})` : ""}`).join("<br>")}</div>
+        <button class="btn" id="tmss" style="margin-top:6px">Save ${tmsDraft.days.length} day${tmsDraft.days.length > 1 ? "s" : ""}</button> <button class="btn sec" id="tmsc">Cancel</button>` : ""}
+      <div class="small" style="margin-top:6px">Loaded: ${acts.length ? acts.map(a => a.date).sort().slice(-8).map(dayLabel).join(", ") + (acts.length > 8 ? ` (+${acts.length - 8} earlier)` : "") : "nothing yet"}</div></div>` : ""}
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0">
+      <button class="mini" id="hwp" aria-label="Previous week">‹</button><b>Week report: ${dayLabel(from)} – ${dayLabel(to)}</b><button class="mini" id="hwn" aria-label="Next week">›</button>
+      <button class="mini" id="hpr" style="margin-left:auto">🖨 Print</button></div>
+    <div id="hrep">
+    <div class="sect" style="margin:0">Planned jobs (${jrows.length})</div>
+    <table class="vis" style="width:100%;font-size:13px"><thead><tr><th style="text-align:left">Job</th><th>Team</th><th>Estimate MH</th><th>TMS MH</th><th>How far</th></tr></thead><tbody>
+      ${jrows.map(({ j, e, a }) => `<tr><td style="text-align:left">${jobName(j)}${j.rolled ? ' <span class="small" style="color:#b4540a">rolled on</span>' : ""}</td><td>${esc(teamOf(f, j.team)?.name || "")}</td><td>${e ? n(e.mh) : "–"}</td><td style="${a && e && a.mh > e.mh ? "color:#b4540a;font-weight:700" : ""}">${a ? n(a.mh) : "–"}</td><td>${j.status === "done" ? "✓ Done" : PROG[j.progress || 0]}</td></tr>`).join("") || `<tr><td colspan="5" class="small">No jobs planned this week.</td></tr>`}
+      ${jrows.length ? `<tr><th style="text-align:left">Total</th><th></th><th>${n(jrows.reduce((s, x) => s + (x.e?.mh || 0), 0))}</th><th>${n(jrows.reduce((s, x) => s + (x.a?.mh || 0), 0))}</th><th>${jrows.filter(x => x.j.status === "done").length} done</th></tr>` : ""}</tbody></table>
+    <div class="sect">TMS hours this week by activity ${wk.length ? `(${wk.length} day${wk.length > 1 ? "s" : ""} loaded, ${n(tTot)} h)` : ""}</div>
+    ${tRows.length ? `<table class="vis" style="width:100%;font-size:13px"><thead><tr><th style="text-align:left">Activity</th><th>Hours</th><th>On planned jobs</th><th style="text-align:left">Blocks</th></tr></thead><tbody>
+      ${tRows.map(x => `<tr><td style="text-align:left">${esc(x.label)}</td><td>${n(x.mh)}</td><td>${x.onJob ? n(x.onJob) : "–"}</td><td style="text-align:left">${[...x.blocks].sort().map(esc).join(", ")}</td></tr>`).join("")}</tbody></table>`
+      : `<div class="small">No TMS hours loaded for this week yet.</div>`}
+    <div class="sect">Season ${cur} so far</div>
+    <div class="small" style="margin-bottom:4px">Ledger = the Labour Ledger history (up to when it was loaded); TMS = hours loaded here since 1 June. "Normal season" = target MH/ha × the hectares the job was done on last season.</div>
+    <table class="vis" style="width:100%;font-size:13px"><thead><tr><th style="text-align:left">Job type</th><th>Last season MH</th><th>Normal season MH</th><th>This season (ledger)</th><th>TMS loaded</th><th>Used</th></tr></thead><tbody>
+      ${season.map(s => { const used = s.budget ? (s.curMh + s.tms) / s.budget : 0; return `<tr><td style="text-align:left">${esc(s.x.label)}</td><td>${s.prevMh ? n(s.prevMh) : "–"}</td><td>${s.budget ? n(s.budget) : "–"}</td><td>${s.curMh ? n(s.curMh) : "–"}</td><td>${s.tms ? n(s.tms) : "–"}</td><td style="${used > 1 ? "color:#b4540a;font-weight:700" : ""}">${s.budget ? Math.round(used * 100) + "%" : ""}</td></tr>`; }).join("") || `<tr><td colspan="6" class="small">Loading the history…</td></tr>`}</tbody></table>
+    </div></div>`;
+  document.getElementById("hwp").onclick = () => { planWeek--; render(); };
+  document.getElementById("hwn").onclick = () => { planWeek++; render(); };
+  document.getElementById("hpr").onclick = () => {
+    const w = window.open("", "_blank"); if (!w) return toast("Allow pop-ups to print");
+    w.document.write(`<!doctype html><title>Week report ${from}</title><style>body{font:13px system-ui;margin:20px}table{border-collapse:collapse;width:100%;margin-bottom:12px}td,th{border:1px solid #bbb;padding:4px 6px;text-align:center}.sect{font-weight:700;margin:12px 0 4px}.small{font-size:11px;color:#555}</style><h2>${esc(f.name)} – week ${dayLabel(from)} to ${dayLabel(to)}</h2>${document.getElementById("hrep").innerHTML}<p class="small">Printed ${new Date().toLocaleString("en-ZA")}</p>`);
+    w.document.close(); w.focus(); w.print();
+  };
+  const inp = document.getElementById("tmsf");
+  if (inp) inp.onchange = async () => {
+    try {
+      let all = [];
+      for (const file of inp.files) all = all.concat(S.parseTms(await file.text(), plan.types, pBlocks));
+      if (!all.length) throw new Error("No days found in that file.");
+      tmsDraft = { days: all, file: [...inp.files].map(x => x.name).join(", ") }; planDirty = true; render();
+    } catch (e) { toast(friendly(e)); }
+  };
+  const sv = document.getElementById("tmss");
+  if (sv) sv.onclick = async () => { sv.disabled = true; try { await S.saveTms(f.id, tmsDraft.days, tmsDraft.file); toast(`Saved ${tmsDraft.days.length} day(s) of TMS hours`); tmsDraft = null; planDirty = false; render(); } catch (e) { toast(friendly(e)); sv.disabled = false; } };
+  const cc = document.getElementById("tmsc"); if (cc) cc.onclick = () => { tmsDraft = null; planDirty = false; render(); };
 }
 
 function drawPlanSetup(pb, f, r) {
@@ -1987,7 +2075,7 @@ function drawPlanAdd() {
         const blocks = allB ? [] : bt.split(/[,\s]+/).map(x => codes[x.toLowerCase()]).filter(Boolean);
         const team = g("team").value, tm = teamOf(f, team), type = g("type").value;
         const j = { farmId: f.id, title: g("title").value, type, team, day: g("day").value, anytime: g("anytime").checked, blocks, allBlocks: allB, people: tm?.people || 0, source: pjDraft.source };
-        const e = S.planEstimate(j, plan, pBlocks, f); j.len = e?.days ? Math.max(1, Math.ceil(e.days - 0.1)) : 1;
+        const e = S.planEstimate(j, plan, pBlocks, f, histFor(f, j.type)); j.len = e?.days ? Math.max(1, Math.ceil(e.days - 0.1)) : 1;
         await S.savePlanJob(j); n++;
       }
       planDirty = false; pjDraft = null; toast(n ? `Saved ${n} job${n > 1 ? "s" : ""}` : "Nothing saved"); planSub = "list"; history.back();
@@ -2159,33 +2247,73 @@ function nextWork(d, f) {
   while (x.getDay() === 0 || (x.getDay() === 6 && !f.saturday)) x.setDate(x.getDate() + 1);
   return x.toLocaleDateString("en-CA");
 }
-// Option C: unfinished work moves on by itself to the next working day on its team (what is left of it). Other jobs stay put;
-// a team/day that is now too full turns orange on the planner so you can move something.
+// Option C: unfinished work moves on by itself to the next working day on its team (what is left of it).
+// v43: then, per team, later jobs that no longer fit (more people needed than the team has) move on one working day
+// at a time (at most 10), so the week stays doable. Jobs already started, done or "when there is time" never move.
+// A note goes into the person's own "📌 My reminders" chat with what moved and which days are still too full.
 async function rollOver(f) {
   const key = S.today() + "|" + f.id + "|" + pjobs.length;
   if (rolledKey === key || !pjobs.length) return;
   rolledKey = key;
-  const today = S.today(), to = nextWork(today, f), moved = [];
+  const today = S.today(), to = nextWork(today, f), moved = [], local = new Map(pjobs.map(j => [j.id, { ...j }]));
   for (const j of pjobs) {
     if (j.status === "done" || j.anytime || !j.day) continue;
     const last = S.planDays(j, f).slice(-1)[0] || j.day;
     if (last >= today) continue;
     const left = Math.max(1, Math.ceil((j.len || 1) * (4 - (j.progress || 0)) / 4));
-    try { await S.rollPlanJob(j, to, left); moved.push(j); } catch (e) { break; }
+    try { await S.rollPlanJob(j, to, left); moved.push(j); Object.assign(local.get(j.id), { day: to, len: left, justRolled: true }); } catch (e) { break; }
   }
-  if (moved.length) toast(`${moved.length} unfinished job${moved.length > 1 ? "s" : ""} rolled on to ${dayLabel(to)}`);
+  if (!moved.length) return;
+  const shifted = [], full = [], step = d => { const x = new Date(d + "T12:00:00"); x.setDate(x.getDate() + 1); return nextWork(x.toLocaleDateString("en-CA"), f); };
+  for (const tm of plan.teams.filter(x => x.farmId === f.id && x.active !== false && +x.people > 0)) {
+    const cap = +tm.people, load = {};
+    const js = [...local.values()].filter(j => j.team === tm.id && j.status !== "done" && !j.anytime && j.day && S.planDays(j, f).slice(-1)[0] >= today)
+      .sort((a, b) => (b.justRolled ? 1 : 0) - (a.justRolled ? 1 : 0) || (a.day < today ? -1 : 0) - (b.day < today ? -1 : 0) || a.day.localeCompare(b.day) || S.tsMs(a.createdAt) - S.tsMs(b.createdAt));
+    for (const j of js) {
+      const ppl = +j.people || 0, fixed = j.justRolled || j.day < today || ppl > cap || !ppl;
+      let start = j.day, n = 0;
+      const fits = s => S.planDays({ ...j, day: s }, f).every(d => (load[d] || 0) + ppl <= cap);
+      if (!fixed) while (!fits(start) && n < 10) { start = step(start); n++; }
+      if (!fixed && n && fits(start)) { shifted.push([j, start]); j.day = start; }
+      S.planDays(j, f).forEach(d => { load[d] = (load[d] || 0) + ppl; });
+    }
+    Object.entries(load).filter(([, v]) => v > cap).sort().forEach(([d, v]) => full.push(`${tm.name} ${dayLabel(d)}: needs ${v}, has ${cap}`));
+  }
+  for (const [j, day] of shifted) { try { await S.movePlanJob(j, { team: j.team, day, anytime: false }); } catch (e) {} }
+  toast(`${moved.length} unfinished job${moved.length > 1 ? "s" : ""} rolled on to ${dayLabel(to)}` + (shifted.length ? ` · ${shifted.length} later job${shifted.length > 1 ? "s" : ""} moved on` : ""));
+  const nm = j => j.title || typeOf(j.type)?.label || "job";
+  const note = [`📅 Planner – ${f.name}: ${moved.length} unfinished job${moved.length > 1 ? "s" : ""} rolled on to ${dayLabel(to)}: ${moved.map(nm).join(", ")}.`,
+    shifted.length ? `To make room, moved on: ${shifted.map(([j, d]) => `${nm(j)} → ${dayLabel(d)}`).join(", ")}.` : "",
+    full.length ? `⚠️ Still too full: ${full.join("; ")}. Move a job or add people.` : ""].filter(Boolean).join("\n");
+  S.selfNote(note).catch(() => {});
 }
 function teamLoad(f, teamId, day) {
   return pjobs.filter(j => j.team === teamId && j.status !== "done" && !j.anytime && S.planDays(j, f).includes(day)).reduce((a, j) => a + (+j.people || 0), 0);
 }
 function miniCard(j, f, r) {
-  const t = typeOf(j.type), col = TYPE_COL[t?.area] || TYPE_COL.Overheads, e = S.planEstimate(j, plan, pBlocks, f);
+  const t = typeOf(j.type), col = TYPE_COL[t?.area] || TYPE_COL.Overheads, e = S.planEstimate(j, plan, pBlocks, f, histFor(f, j.type));
   const where = j.allBlocks ? "All blocks" : (j.blocks || []).join(", ");
   const done = j.status === "done", prog = j.progress ? ["", "¼", "½", "¾", "✓"][j.progress] : "";
   return `<div class="pgc" ${r.plan ? `draggable="true" data-drag="job:${j.id}"` : ""} data-pj="${j.id}" title="${esc(j.title)}" style="background:#fff;border:1px solid ${j.rolled && !done ? "#e0a96d" : "#dfe6e0"};border-radius:8px;padding:5px 7px;margin-bottom:5px;cursor:pointer;font-size:12px;line-height:1.3;${done ? "opacity:.55" : ""}">
     <div style="display:flex;gap:4px;align-items:center"><span style="font-size:10px;font-weight:600;padding:1px 6px;border-radius:10px;background:${col[0]};color:${col[1]};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%">${esc(t?.label || "Job")}</span>${prog ? `<b style="margin-left:auto;color:#1f6b3f">${prog}</b>` : ""}</div>
     <div style="font-weight:700;margin-top:2px">${esc(j.title)}</div>
     <div style="color:#4a5a50">${[where && where !== j.title ? where : "", j.people ? j.people + " ppl" : "", (j.len || 1) > 1 ? j.len + " days" : "", e?.days && r.history ? "≈" + Math.round(e.mh) + " MH" : ""].filter(Boolean).map(esc).join(" · ")}${j.rolled && !done ? ` · <span style="color:#b4540a">rolled on</span>` : ""}</div></div>`;
+}
+// v43: labour budget – estimated man-hours still to do on each day (what is left of each job, spread over its
+// remaining days) against what the teams can do (people × hours per day).
+function mhBudget(f, days, rows, have) {
+  const today = S.today(), hpd = +f.hoursPerDay || 9, need = Object.fromEntries(days.map(d => [d, 0]));
+  let unknown = 0;
+  for (const j of pjobs) {
+    if (j.status === "done" || j.anytime || !j.day || !rows.some(t => t.id === j.team)) continue;
+    const ds = S.planDays(j, f).filter(d => d >= today); if (!ds.length) continue;
+    const e = S.planEstimate(j, plan, pBlocks, f, histFor(f, j.type));
+    if (!e) { if (ds.some(d => d in need)) unknown++; continue; }
+    ds.forEach(d => { if (d in need) need[d] += e.left / ds.length; });
+  }
+  const future = days.filter(d => d >= today), tot = future.reduce((a, d) => a + need[d], 0), cap = have * hpd * future.length;
+  const back = pjobs.filter(j => j.status !== "done" && (!j.day || j.anytime)).reduce((a, j) => a + (S.planEstimate(j, plan, pBlocks, f, histFor(f, j.type))?.left || 0), 0);
+  return { need, hpd, tot, cap, short: tot - cap, morePpl: future.length && tot > cap ? Math.ceil((tot - cap) / (hpd * future.length)) : 0, unknown, back };
 }
 function drawPlanGrid(pb, f, r) {
   const today = S.today(), days = weekDates(f);
@@ -2196,6 +2324,7 @@ function drawPlanGrid(pb, f, r) {
   const have = myTeams.reduce((a, t) => a + (+t.people || 0), 0);
   const cap = days.map(d => { const need = pjobs.filter(j => !j.anytime && j.status !== "done" && rows.some(t => t.id === j.team) && S.planDays(j, f).includes(d)).reduce((a, j) => a + (+j.people || 0), 0); return { d, need }; });
   const waiting = open.filter(j => !j.day && !j.anytime);
+  const bud = r.history ? mhBudget(f, days, rows, have) : null;
   const pfs = [["fruit", "dreemFRUIT"], ["fire", "dreemFIRE"], ["mine", "Mine – all"], ["all", "Everyone's"]];
   const linked = new Set(pjobs.map(j => j.todoId).filter(Boolean));
   const todos = tasks.filter(t => t.status !== "done" && !linked.has(t.id) && (planTodoPf === "all" || (planTodoPf === "mine" ? t.assignee === S.state.me.uid : t.portfolio === planTodoPf)))
@@ -2205,6 +2334,11 @@ function drawPlanGrid(pb, f, r) {
       <button class="mini" id="pwp" aria-label="Previous week">‹</button><b>${dayLabel(days[0])} – ${dayLabel(days[days.length - 1])}</b><button class="mini" id="pwn" aria-label="Next week">›</button>
       ${planWeek ? `<button class="mini" id="pw0">This week</button>` : ""}
       <span class="small" style="margin-left:auto">${r.plan ? "Drag jobs and to-dos onto a team and day. Click a job to change it." : "You can see the plan; ask the owner for 'Plan / move' to change it."}</span></div>
+    ${bud && bud.tot ? `<div style="margin:0 12px 8px;padding:8px 12px;border-radius:10px;background:${bud.short > 0 ? "#fdf1e4" : "#eef6f0"};font-size:13px">
+      <b>Labour budget</b> – rest of this week: about <b>${Math.round(bud.tot)}</b> man-hours of planned work, the teams can do <b>${Math.round(bud.cap)}</b>.
+      ${bud.short > 0 ? `<b style="color:#8a4b0f">You need about ${bud.morePpl} more ${bud.morePpl === 1 ? "person" : "people"} every day</b> (or move ${Math.round(bud.short)} MH to next week).` : `About ${Math.round(-bud.short)} MH spare – room for jobs from the list.`}
+      ${bud.back ? ` · Job list still waiting: ≈ ${Math.round(bud.back)} MH (${Math.round(bud.back / (bud.hpd * Math.max(1, have)) * 10) / 10} days for all teams).` : ""}
+      ${bud.unknown ? ` · ${bud.unknown} job${bud.unknown > 1 ? "s" : ""} without an estimate.` : ""}</div>` : ""}
     <div style="display:flex;gap:10px;align-items:flex-start;padding:0 12px 12px">
       <aside style="flex:0 0 240px;display:flex;flex-direction:column;gap:8px">
         <div style="background:#fff;border:1px solid #e1e7e2;border-radius:12px;padding:10px">
@@ -2221,7 +2355,7 @@ function drawPlanGrid(pb, f, r) {
       <section style="flex:1 1 auto;min-width:0;overflow-x:auto">
         <div style="display:grid;${cols};gap:4px;min-width:860px">
           <div class="small" style="align-self:end">People needed<br>of ${have}</div>
-          ${cap.map(c => `<div style="background:#fff;border:1px solid #e1e7e2;border-radius:8px;padding:5px 7px;font-size:12px"><b style="color:${c.need > have ? "#b4540a" : "#1d2b22"}">${c.need}</b> / ${have}${c.need > have ? ` <span style="color:#b4540a">· ${c.need - have} short</span>` : ""}</div>`).join("")}<div></div>
+          ${cap.map(c => `<div style="background:#fff;border:1px solid #e1e7e2;border-radius:8px;padding:5px 7px;font-size:12px"><b style="color:${c.need > have ? "#b4540a" : "#1d2b22"}">${c.need}</b> / ${have}${c.need > have ? ` <span style="color:#b4540a">· ${c.need - have} short</span>` : ""}${bud && c.d >= today && bud.need[c.d] ? `<div style="color:${bud.need[c.d] > have * bud.hpd ? "#b4540a" : "#4a5a50"}">≈ ${Math.round(bud.need[c.d])} / ${have * bud.hpd} MH</div>` : ""}</div>`).join("")}<div></div>
           <div></div>${days.map(d => `<div style="font-size:12px;font-weight:700;padding:2px;${d === today ? "color:#1f6b3f" : ""}">${dayLabel(d)}${d === today ? " · today" : ""}</div>`).join("")}<div style="font-size:12px;font-weight:700;padding:2px">When there is time</div>`;
   for (const t of rows) {
     html += `<div style="padding:6px 4px;font-size:13px"><b>${esc(t.name)}</b>${t.id ? `<div class="small">${t.people || 0} people</div>` : ""}</div>`;
