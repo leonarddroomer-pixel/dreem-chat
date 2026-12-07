@@ -597,7 +597,8 @@ export const deleteEvent = id => deleteDoc(doc(db, "orgs", ORG_ID, "events", id)
 export const calLink = () => callApi("calLink", {});
 
 // v33: push-to-talk. The server (AI) turns one spoken command into actions; the app reads them back and runs them.
-export const voiceCommand = (audio, mime) => callApi("voiceCommand", { audio, mime });
+// v43: also sends the buy lists this person may add to, so "add gloves to the Packshed list" lands on the right one.
+export const voiceCommand = (audio, mime) => callApi("voiceCommand", { audio, mime, buyLists: buyListArr().filter(l => buyLevel(l.id) >= 2).map(l => ({ id: l.id, name: l.name })) });
 // A message from push-to-talk: the recording as a voice note, with the clean message text as its transcript
 // (vc: true tells the server not to transcribe it again or suggest a to-do from it).
 export function sendVoiceCmd(chat, dataUrl, seconds, text) {
@@ -863,14 +864,27 @@ export const setPlanProgress = (j, p) => updateDoc(pdoc("planJobs", j.id), {
   progress: p, status: p >= 4 ? "done" : "open", doneAt: p >= 4 ? serverTimestamp() : null, doneBy: p >= 4 ? state.user.uid : null,
   progressAt: serverTimestamp(), progressBy: state.user.uid });
 export const planParse = (farmId, data) => callApi("planParse", { farmId, ...data });
-// How long a job should take: target man-hours per ha × hectares ÷ people ÷ hours per day.
-export function planEstimate(j, setup, blocks, farm) {
+// How long a job should take. v43: each block uses its own history (average MH/ha of the last two finished seasons,
+// from planHist) when there is one, else the job type's target. Man-hours ÷ people ÷ hours per day = days.
+export function seasonOf(d = new Date()) { const y = d.getFullYear(), m = d.getMonth() + 1, s = m >= 6 ? y : y - 1; return `${s}/${String((s + 1) % 100).padStart(2, "0")}`; }
+export function blockRate(hist, code) {
+  const h = hist && hist[code]; if (!h) return null;
+  const cur = seasonOf(), done = Object.keys(h).filter(s => s < cur).sort().slice(-2).map(s => +h[s]).filter(v => v >= 1);
+  return done.length ? done.reduce((a, b) => a + b, 0) / done.length : null;
+}
+export function planEstimate(j, setup, blocks, farm, hist) {
   const t = setup.types.find(x => x.id === j.type);
-  const ha = (j.allBlocks ? blocks : blocks.filter(b => (j.blocks || []).includes(b.code))).reduce((a, b) => a + (+b.ha || 0), 0);
-  if (!t || !t.perHa || !t.target || !ha) return null;
+  const bl = j.allBlocks ? blocks : blocks.filter(b => (j.blocks || []).includes(b.code));
+  const ha = bl.reduce((a, b) => a + (+b.ha || 0), 0);
+  if (!t || !ha) return null;
+  let mh = 0, fromHist = 0;
+  for (const b of bl) { const r = blockRate(hist, b.code); if (r != null) { mh += r * (+b.ha || 0); fromHist++; } else if (t.perHa && t.target) mh += t.target * (+b.ha || 0); }
+  if (!mh) return null;
   const team = setup.teams.find(x => x.farmId === j.farmId && x.id === j.team);
-  const ppl = +j.people || +team?.people || 0, mh = t.target * ha, hpd = +farm?.hoursPerDay || 9;
-  return { ha, target: t.target, mh, ppl, hours: ppl ? mh / ppl : null, days: ppl ? mh / ppl / hpd : null, hpd };
+  const ppl = +j.people || +team?.people || 0, hpd = +farm?.hoursPerDay || 9;
+  const left = mh * (4 - Math.min(4, j.progress || 0)) / 4;
+  return { ha, target: t.target, mh, left, ppl, hours: ppl ? mh / ppl : null, days: ppl ? mh / ppl / hpd : null, hpd, fromHist, nBlocks: bl.length,
+    rate: mh / ha, needPpl: d => Math.ceil(left / (Math.max(1, d) * hpd)) };
 }
 // Working days a job covers from its start day (Sundays skipped; Saturdays only if the farm works them).
 export function planDays(j, farm) {
@@ -887,4 +901,58 @@ export function planDays(j, farm) {
 // ---------- v40: week planner (drag and drop, rolling over) ----------
 export const movePlanJob = (j, to) => updateDoc(pdoc("planJobs", j.id), { team: to.team ?? j.team ?? "", day: to.anytime ? "" : (to.day ?? j.day ?? ""), anytime: !!to.anytime, updatedAt: serverTimestamp() });
 export const rollPlanJob = (j, day, len) => updateDoc(pdoc("planJobs", j.id), { day, len, rolled: (j.rolled || 0) + 1, rolledFrom: j.rolledFrom || j.day, rolledAt: serverTimestamp(), updatedAt: serverTimestamp() });
+// v43: TMS hours. planActuals/{farmId}_{date} {farmId, date, rows:[{code, type, block, mh, n}], people, file, loadedBy, loadedAt}.
+// One TMS "Hours And Clocking" CSV = one or more days; loading a day again replaces it.
+export function parseTms(text, types, blocks) {
+  const rows = []; let i = 0, cur = [], field = "", q = false;
+  for (; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"' && text[i + 1] === '"') { field += '"'; i++; } else if (c === '"') q = false; else field += c; }
+    else if (c === '"') q = true; else if (c === ",") { cur.push(field); field = ""; }
+    else if (c === "\n" || c === "\r") { if (c === "\r" && text[i + 1] === "\n") i++; cur.push(field); field = ""; if (cur.some(x => x !== "")) rows.push(cur); cur = []; }
+    else field += c;
+  }
+  if (field || cur.length) { cur.push(field); rows.push(cur); }
+  const head = (rows.shift() || []).map(h => h.replace(/^\ufeff/, "").trim());
+  const col = n => head.indexOf(n), cD = col("Date"), cE = col("Employee Number"), cA = col("Allocations");
+  if (cD < 0 || cA < 0) throw new Error("This doesn't look like a TMS \"Hours And Clocking\" file (no Date / Allocations columns).");
+  const byCode = Object.fromEntries(types.map(x => [String(x.code).toLowerCase(), x.id]));
+  const codes = new Map(blocks.map(b => [String(b.code).toLowerCase(), b.code]));
+  const days = {};
+  for (const r of rows) {
+    const m = String(r[cD] || "").match(/^(\d{1,2})-(\d{1,2})-(\d{2,4})$/); if (!m) continue;
+    const date = `${m[3].length === 2 ? "20" + m[3] : m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+    const d = days[date] ||= { agg: {}, people: new Set() };
+    d.people.add(r[cE]);
+    for (const line of String(r[cA] || "").split(/\n/)) {
+      const p = line.split(",").map(s => s.trim()); if (p.length < 4) continue;
+      const hm = p[0].match(/^(\d+):(\d{2})$/); if (!hm) continue;
+      const h = +hm[1] + +hm[2] / 60, place = p[2] || "", code = p[3] || "";
+      const bm = place.match(/^Block\s*-\s*([^-]+?)\s*-/i), block = bm ? (codes.get(bm[1].toLowerCase()) || bm[1]) : "";
+      const k = code + "|" + block, a = d.agg[k] ||= { code, type: byCode[code.toLowerCase()] || "", block, mh: 0, emp: new Set() };
+      a.mh += h; a.emp.add(r[cE]);
+    }
+  }
+  return Object.entries(days).sort().map(([date, d]) => ({ date, people: d.people.size,
+    rows: Object.values(d.agg).map(a => ({ code: a.code, type: a.type, block: a.block, mh: Math.round(a.mh * 100) / 100, n: a.emp.size })) }));
+}
+export async function saveTms(farmId, days, file) {
+  const b = writeBatch(db);
+  days.forEach(d => b.set(pdoc("planActuals", farmId + "_" + d.date), { farmId, date: d.date, rows: d.rows, people: d.people, file: String(file || "").slice(0, 120), loadedBy: state.user.uid, loadedAt: serverTimestamp() }));
+  await b.commit();
+}
+export function watchActuals(farmId, cb) {
+  return onSnapshot(query(pcol("planActuals"), where("farmId", "==", farmId)), s => cb(s.docs.map(d => d.data())), () => cb([]));
+}
+// Actual man-hours booked on a job: same job type, its blocks (or any block for "All blocks"), from its first day.
+export function jobActual(j, acts, farm) {
+  if (!j.type || !acts?.length) return null;
+  const from = j.rolledFrom || j.day; if (!from) return null;
+  const to = (planDays(j, farm).slice(-1)[0]) || from;
+  let mh = 0, n = 0;
+  for (const a of acts) if (a.date >= from && a.date <= to) for (const r of a.rows) if (r.type === j.type && (j.allBlocks || (j.blocks || []).includes(r.block))) { mh += r.mh; n = Math.max(n, r.n); }
+  return mh ? { mh, n } : null;
+}
+// v43: post a line into my own "📌 My reminders" chat (the server writes it, like the other reminders).
+export const selfNote = text => callApi("selfNote", { text: String(text).slice(0, 2000) });
 export const setTaskDue = (taskId, due) => updateDoc(doc(db, "orgs", ORG_ID, "tasks", taskId), { due });
