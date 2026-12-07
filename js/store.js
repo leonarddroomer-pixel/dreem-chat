@@ -611,7 +611,6 @@ export async function addEmailRule(r) {
 export const emailAddr = from => (String(from || "").match(/<([^>]+)>/) || [null, String(from || "").trim()])[1].toLowerCase();
 // v46: "looks done" – owner says not yet (stops asking for this to-do).
 export const clearDoneHint = t => updateDoc(doc(db, "orgs", ORG_ID, "tasks", t.id), { doneHint: false });
-}
 
 // v36: calendar appointments. events/{id}: title, date (YYYY-MM-DD), start/end ("HH:MM" or ""), owner (who made it),
 // people (who it is for, incl. the owner), note. To-dos with a due date show on the calendar too.
