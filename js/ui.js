@@ -122,7 +122,7 @@ function render() {
   const key = [view.name, view.tab || "", view.id || "", todoView].join("|");
   const keepTop = key === lastKey ? (document.getElementById("m")?.scrollTop || 0) : 0;
   ({ setup: drawSetup, login: drawLogin, home: drawHome, chat: drawChat, newGroup: drawNewGroup,
-     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe, vis: drawVis, involve: drawInvolve, event: drawEvent, vocab: drawVocab, repeats: drawRepeats, report: drawReport, planTeams: drawPlanTeams, planTypes: drawPlanTypes, planBlocks: drawPlanBlocks, planPerms: drawPlanPerms, planJob: drawPlanJob, planAdd: drawPlanAdd, buyPerms: drawBuyPerms, shareTo: drawShareTo }[view.name] || (() => {}))();
+     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe, vis: drawVis, involve: drawInvolve, event: drawEvent, vocab: drawVocab, repeats: drawRepeats, report: drawReport, planTeams: drawPlanTeams, planTypes: drawPlanTypes, planBlocks: drawPlanBlocks, planPerms: drawPlanPerms, planJob: drawPlanJob, planAdd: drawPlanAdd, buyPerms: drawBuyPerms, shareTo: drawShareTo, emailRules: drawEmailRules }[view.name] || (() => {}))();
   if (keepTop) { const m2 = document.getElementById("m"); if (m2) m2.scrollTop = keepTop; }
   lastKey = key;
   drawSide();
@@ -440,6 +440,35 @@ function drawSchedBar() {
   el.hidden = !mine.length;
   el.innerHTML = mine.map(x => `<div>⏰ <b>${esc(whenLabel(new Date(S.tsMs(x.sendAt))))}</b> · ${esc(x.text.slice(0, 60))} <button class="mini" data-xs="${x.id}">✕ Cancel</button></div>`).join("");
   el.querySelectorAll("[data-xs]").forEach(b => b.onclick = async () => { try { await S.cancelScheduled(b.dataset.xs); toast("Cancelled – not sent"); } catch (e) { toast(friendly(e)); } });
+}
+// v46: email rules (owner). Each rule: sender and/or subject words → never a to-do, or who is responsible / involved.
+let emailRules = null, unsubRules = null;
+function drawEmailRules() {
+  if (!S.isOwner()) return history.back();
+  if (!unsubRules) unsubRules = S.watchEmailRules(r => { emailRules = r; if (view.name === "emailRules") drawEmailRules(); });
+  const people = Object.values(S.state.staff).filter(p => p && p.active).sort((a, b) => a.name.localeCompare(b.name));
+  const nm = u => S.state.staff[u]?.name || "?", rules = emailRules || [];
+  h(`<header><button id="bk">←</button><h1>📧 Email rules</h1></header><main class="pad">
+    <div class="small">Rules work on new emails. A rule matches when the sender contains the text you give (an address or a part such as <b>@kaapagri.co.za</b>) and/or the subject contains your words. Nothing is ever forwarded by a rule – you tick that yourself on the to-do.</div>
+    ${rules.length ? rules.map(r => `<div class="check" style="gap:8px;align-items:flex-start"><div style="flex:1"><b>${r.from ? "From: " + esc(r.from) : ""}${r.from && r.subject ? " · " : ""}${r.subject ? "Subject: " + esc(r.subject) : ""}</b>
+      <div class="small">${r.action === "never" ? "🚫 Never make a to-do" : "→ " + esc(nm(r.assignee)) + " responsible" + ((r.involved || []).length ? ", " + esc(r.involved.map(nm).join(", ")) + " involved" : "")}</div></div><button class="mini no" data-rd="${esc(r.id)}">Delete</button></div>`).join("") : `<div class="pad small">No rules yet.</div>`}
+    <h3 style="margin:14px 0 4px">Add a rule</h3>
+    <label>Sender contains</label><input id="rf" type="text" placeholder="e.g. noreply@bank.co.za or @kaapagri.co.za">
+    <label>Subject contains (optional)</label><input id="rs" type="text" placeholder="e.g. statement">
+    <label>Then</label><select id="ra"><option value="never">🚫 Never make a to-do</option><option value="assign">Make the to-do for…</option></select>
+    <div id="raw" hidden><label>Responsible</label><select id="rr">${people.map(p => `<option value="${p.uid}">${esc(p.name)}</option>`).join("")}</select>
+      <label>Also involved</label><div class="invl" id="ri">${people.map(p => `<label class="chk"><input type="checkbox" value="${p.uid}">${esc(p.name.split(" ")[0])}</label>`).join("")}</div></div>
+    <button class="btn" id="rgo">Add rule</button><div class="err" id="e"></div></main>`);
+  document.getElementById("bk").onclick = () => history.back();
+  const ra = document.getElementById("ra"); ra.onchange = () => { document.getElementById("raw").hidden = ra.value !== "assign"; };
+  document.querySelectorAll("[data-rd]").forEach(b => b.onclick = async () => { if (!confirm("Delete this rule?")) return; try { await S.saveEmailRules(rules.filter(r => r.id !== b.dataset.rd)); } catch (e) { toast(friendly(e)); } });
+  document.getElementById("rgo").onclick = async () => {
+    const from = val("rf").toLowerCase(), subject = val("rs");
+    if (!from && !subject) return (document.getElementById("e").textContent = "Fill in the sender or the subject words.");
+    const r = { from, subject, action: ra.value };
+    if (ra.value === "assign") { r.assignee = document.getElementById("rr").value; r.involved = [...document.querySelectorAll("#ri input:checked")].map(i => i.value).filter(u => u !== r.assignee); }
+    try { await S.addEmailRule(r); toast("Rule added"); } catch (e) { document.getElementById("e").textContent = friendly(e); }
+  };
 }
 // v45: Android share menu → sw.js keeps the shared text/files in cache "dreem-share" and opens ./?share=1.
 async function readShare() {
@@ -1133,7 +1162,9 @@ function drawTodo(m) {
     const late = t.status === "open" && t.due && t.due < td, who = S.state.staff[t.assignee]?.name || "", by = S.state.staff[t.createdBy]?.name || "";
     const inv = (t.involved || []).map(u => u === me.uid ? "you" : (S.state.staff[u]?.name || "?").split(" ")[0]);
     return `<div class="check task ${late ? "late" : ""} ${t.status}"><input type="checkbox" data-tk="${t.id}" ${t.status === "done" ? "checked" : ""} ${S.canTick(t) ? "" : 'disabled title="Only the responsible person can tick this off"'}>
-      <div style="flex:1"><div>${esc(t.text)}</div><div class="small">${t.listId && listSel === "all" ? `<span class="tag" style="margin:0 4px 0 0">${esc(listName(t.listId))}</span>` : ""}${t.due === td ? "Today" : late ? "Overdue · " + esc(t.due) : esc(t.due)}${t.assignee !== me.uid ? " · for " + esc(who) : ""}${t.createdBy !== me.uid ? " · from " + esc(by) : ""}${inv.length ? " · with " + esc(inv.join(", ")) : ""}${t.emailLink ? ` · <a href="${esc(t.emailLink)}" target="_blank" rel="noopener">📧 email</a>` : ""}${t.status === "open" && t.createdBy !== t.assignee ? (t.ackAt ? ' · <span class="seen">✓ seen</span>' : ' · <span class="unseen">not seen yet</span>') : ""}</div></div>
+      <div style="flex:1"><div>${esc(t.text)}</div><div class="small">${t.listId && listSel === "all" ? `<span class="tag" style="margin:0 4px 0 0">${esc(listName(t.listId))}</span>` : ""}${t.due === td ? "Today" : late ? "Overdue · " + esc(t.due) : esc(t.due)}${t.assignee !== me.uid ? " · for " + esc(who) : ""}${t.createdBy !== me.uid ? " · from " + esc(by) : ""}${inv.length ? " · with " + esc(inv.join(", ")) : ""}${t.emailLink && (t.assignee === me.uid || S.isOwner()) ? ` · <a href="${esc(t.emailLink)}" target="_blank" rel="noopener">📧 email</a>` : ""}${t.status === "open" && t.createdBy !== t.assignee ? (t.ackAt ? ' · <span class="seen">✓ seen</span>' : ' · <span class="unseen">not seen yet</span>') : ""}</div>
+        ${t.emailSummary ? `<details class="esum"><summary>📧 About the email</summary><div class="small">${esc(String(t.emailFrom || "").replace(/<.*>/, "").trim())}${t.emailSubject ? " · “" + esc(t.emailSubject) + "”" : ""}</div><div style="white-space:pre-wrap">${esc(t.emailSummary)}</div></details>` : ""}
+        ${t.status === "open" && t.doneHint && S.canTick(t) ? `<div class="dhint">✅ Looks done – you replied on the email${t.doneHint.replied ? " (" + esc(t.doneHint.replied) + ")" : ""}. <button class="mini" data-dhy="${t.id}">Tick off</button>${S.isOwner() ? `<button class="mini no" data-dhn="${t.id}">Not yet</button>` : ""}</div>` : ""}</div>
       ${t.status === "open" && t.assignee === me.uid && t.createdBy !== me.uid && !t.ackAt ? `<button class="mini" data-ack="${t.id}">Got it</button>` : ""}
       ${(t.people || []).some(u => u !== me.uid) ? `<button class="mini rpl" data-rpl="${t.id}" title="Reply about this to-do">💬</button>` : ""}
       ${t.status === "open" && S.canTick(t) && !t.private ? `<button class="mini rpl" data-inv="${t.id}" title="Who else is involved">👥</button>` : ""}
@@ -1144,7 +1175,10 @@ function drawTodo(m) {
   const mail = showPf && emailSugs.length ? `<div class="sect">📧 From your email – check these (${emailSugs.length})</div>` + emailSugs.slice(0, 30).map(s => `<div class="esug">
       <div class="es-t">${esc(s.text)}</div>
       <div class="small">${esc(String(s.from || "").replace(/<.*>/, "").trim())} · “${esc(s.subject || "")}”${s.due ? " · by " + esc(s.due) : ""} · ${esc(S.portfolioName(s.portfolio))}${s.link ? ` · <a href="${esc(s.link)}" target="_blank" rel="noopener">open email</a>` : ""}</div>
-      <div class="es-b"><button class="mini" data-esa="${s.id}">✓ Add</button><button class="mini" data-esc="${s.id}">✏️ Change</button><button class="mini no" data-esn="${s.id}">✗ No</button></div></div>`).join("") : "";
+      ${s.assignee && s.assignee !== me.uid ? `<div class="small">→ ${esc(nm(s.assignee))}${(s.involved || []).length ? " · with " + esc(s.involved.map(u => u === me.uid ? "you" : nm(u).split(" ")[0]).join(", ")) : ""} <span class="tag">rule</span></div>` : ""}
+      ${s.summary ? `<details class="esum"><summary>Summary</summary><div style="white-space:pre-wrap">${esc(s.summary)}</div></details>` : ""}
+      ${[s.assignee, ...(s.involved || [])].some(u => u && u !== me.uid) ? `<label class="small"><input type="checkbox" data-esf="${s.id}"> 📧 Also forward the email to ${esc([s.assignee, ...(s.involved || [])].filter(u => u && u !== me.uid).map(u => nm(u).split(" ")[0]).join(", "))}</label>` : ""}
+      <div class="es-b"><button class="mini" data-esa="${s.id}">✓ Add</button><button class="mini" data-esc="${s.id}">✏️ Change</button><button class="mini no" data-esn="${s.id}">✗ No</button><button class="mini no" data-esv="${s.id}" title="Never make to-dos from this sender">🚫 Never from sender</button></div></div>`).join("") : "";
   m.innerHTML = calToggle() + mail + (seeable.length ? `<div class="pad" style="padding-bottom:0"><select id="sc"><option value="mine">My to-do list</option>${seeable.map(u => `<option value="${u}" ${taskScope === u ? "selected" : ""}>${esc(nm(u))}'s to-dos</option>`).join("")}<option value="all" ${taskScope === "all" ? "selected" : ""}>Everyone I can see</option></select></div>` : "") +
     (showPf ? `<div class="chips pfc"><button data-pfs="all" class="${pfSel === "all" ? "on" : ""}">All</button>${S.PORTFOLIOS.map(([k, l]) => `<button data-pfs="${k}" class="${pfSel === k ? "on" : ""}">${k === "personal" ? "🔒 " : ""}${l}</button>`).join("")}${toCheck ? `<button data-pfs="check" class="${pfSel === "check" ? "on" : ""} chk">To check (${toCheck})</button>` : ""}</div>` : "") +
     `<div class="chips"><button data-ls="all" class="${listSel === "all" ? "on" : ""}">All</button>${lists.map(l => `<button data-ls="${l.id}" class="${listSel === l.id ? "on" : ""}">${esc(l.name)}</button>`).join("")}<button data-ls="none" class="${listSel === "none" ? "on" : ""}">No list</button>${shipChip()}${S.canCreateGroups() ? `<button id="nl">＋ New list</button>` : ""}</div>` +
@@ -1158,10 +1192,21 @@ function drawTodo(m) {
   document.getElementById("trp").onclick = () => push({ name: "repeats", tab: "todo" });
   document.getElementById("tpr").onclick = () => printTodos(open, taskScope === "mine" ? "My to-do list" : taskScope === "all" ? "Everyone's to-dos" : (S.state.staff[taskScope]?.name || "") + "'s to-dos");
   const sugOf = id => emailSugs.find(x => x.id === id);
-  m.querySelectorAll("[data-esa]").forEach(b => b.onclick = async () => { b.disabled = true; try { await S.addEmailSug(sugOf(b.dataset.esa)); toast("Added to your to-do list"); } catch (e) { toast(friendly(e)); b.disabled = false; } });
+  m.querySelectorAll("[data-esa]").forEach(b => b.onclick = async () => {
+    const s = sugOf(b.dataset.esa), fw = m.querySelector(`[data-esf="${s.id}"]`)?.checked;
+    b.disabled = true;
+    try { await S.addEmailSug(s, fw ? { forwardTo: [s.assignee, ...(s.involved || [])].filter(u => u && u !== me.uid) } : {}); toast(fw ? "Added – the email will be forwarded" : "Added to the to-do list"); } catch (e) { toast(friendly(e)); b.disabled = false; }
+  });
+  m.querySelectorAll("[data-esv]").forEach(b => b.onclick = async () => {
+    const s = sugOf(b.dataset.esv), addr = S.emailAddr(s.from);
+    if (!confirm(`Never make to-dos from ${addr}? (Change it under ☰ › 📧 Email rules)`)) return;
+    try { await S.addEmailRule({ from: addr, action: "never" }); await S.closeEmailSug(s, "no"); toast("Rule saved – no more to-dos from " + addr); } catch (e) { toast(friendly(e)); }
+  });
   m.querySelectorAll("[data-esn]").forEach(b => b.onclick = async () => { try { await S.closeEmailSug(sugOf(b.dataset.esn), "no"); } catch (e) { toast(friendly(e)); } });
-  m.querySelectorAll("[data-esc]").forEach(b => b.onclick = () => { const s = sugOf(b.dataset.esc); push({ name: "newTask", tab: "todo", text: s.text, due: s.due || "", portfolio: s.portfolio || "", emailSugId: s.id }); });
+  m.querySelectorAll("[data-esc]").forEach(b => b.onclick = () => { const s = sugOf(b.dataset.esc); push({ name: "newTask", tab: "todo", text: s.text, due: s.due || "", portfolio: s.portfolio || "", emailSugId: s.id, assignee: s.assignee || "", involved: s.involved || [] }); });
   m.querySelectorAll("[data-rpl]").forEach(b => b.onclick = () => replyToTask(tasks.find(x => x.id === b.dataset.rpl)));
+  m.querySelectorAll("[data-dhy]").forEach(b => b.onclick = async () => { const t = tasks.find(x => x.id === b.dataset.dhy); try { await S.setTaskDone(t, true); undoBar("Done ✓ " + t.text.slice(0, 40), () => S.setTaskDone(t, false)); } catch (e) { toast(friendly(e)); } });
+  m.querySelectorAll("[data-dhn]").forEach(b => b.onclick = async () => { try { await S.clearDoneHint(tasks.find(x => x.id === b.dataset.dhn)); } catch (e) { toast(friendly(e)); } });
   m.querySelectorAll("[data-inv]").forEach(b => b.onclick = () => push({ name: "involve", taskId: b.dataset.inv, tab: "todo" }));
   m.querySelectorAll("[data-pf]").forEach(sel => sel.onchange = async () => {
     try { await S.setTaskPortfolio(tasks.find(x => x.id === sel.dataset.pf), sel.value); toast("Moved to " + S.portfolioName(sel.value)); } catch (e) { toast(friendly(e)); }
@@ -1227,6 +1272,7 @@ function drawNewTask() {
       <label>Put it on the to-do list how many days before?</label><input id="rpl" type="number" min="0" max="60" value="3" style="width:100%;padding:10px;font:inherit;border:1px solid #ccc;border-radius:8px">
       <div class="small">It shows on the to-do list (and gets a push) that many days before, with the due date. The next one comes after that.</div></div>
     <div id="tdw"><label>By when</label><input id="td" type="date" value="${esc(view.due || "")}" style="width:100%;padding:10px;font:inherit;border:1px solid #ccc;border-radius:8px"></div>
+    ${view.emailSugId ? `<div class="check" style="padding:10px 0;border:0"><input type="checkbox" id="tfw"><label for="tfw" style="margin:0">📧 Also forward the email to the responsible / involved people (not you)</label></div>` : ""}
     <button class="btn" id="go">Add to to-do list</button><div class="err" id="e"></div>
     ${chat ? `<div class="small" style="margin-top:10px">A note is posted in the chat, and a "finished" message when it is ticked off.</div>` : ""}</main>`);
   document.getElementById("bk").onclick = () => history.back();
@@ -1254,6 +1300,7 @@ function drawNewTask() {
     }
     const sug = view.emailSugId && emailSugs.find(x => x.id === view.emailSugId);
     const f = { text: document.getElementById("tt").value, assignee: document.getElementById("ta").value, due: document.getElementById("td").value, listId: document.getElementById("tl").value, portfolio: document.getElementById("tp")?.value || "", involved: [...document.querySelectorAll("#ti input:checked")].map(i => i.value) };
+    if (sug && document.getElementById("tfw")?.checked) f.forwardTo = [f.assignee, ...f.involved].filter(u => u && u !== me.uid);
     try { if (sug) await S.addEmailSug(sug, f); else await S.createTask({ chat, msgId: view.msgId, ...f }); if (view.sgId) S.dismissSuggestion({ id: view.sgId }).catch(() => {}); toast("Added to the to-do list"); history.back(); }
     catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
   };
@@ -1597,6 +1644,7 @@ async function drawEditStaff() {
     <div class="small">Staff ID: ${esc(p.staffId)}</div>
     <label>Name</label><input id="n" type="text" value="${esc(p.name)}">
     ${p.mdDuties ? `<label>From Master Data (${esc(p.personCode || "")})</label><div class="small">${esc(p.mdDuties)}</div>` : ""}
+    <label>Email address (for emails you forward to them from a to-do)</label><input id="sem" type="email" value="${esc(p.email || "")}" placeholder="name@dreemfruit.com">
     <label>Extra responsibilities (the AI gives matching to-dos to this person)</label><input id="du" type="text" maxlength="200" placeholder="e.g. Packshed, packing, QC" value="${esc(p.duties || "")}">
     <label>Business</label>${comps.map(c => `<div class="check" style="padding-left:0"><input type="checkbox" data-co="${c.id}" ${(p.companyIds || []).includes(c.id) ? "checked" : ""}> ${esc(c.name)}</div>`).join("")}
     ${own ? "" : `<label>Role</label><select id="r"><option value="member">Member</option><option value="manager" ${p.role === "manager" ? "selected" : ""}>Manager</option></select>
@@ -1609,7 +1657,7 @@ async function drawEditStaff() {
     <div class="err" id="e"></div></main>`);
   document.getElementById("bk").onclick = () => history.back();
   document.getElementById("sv").onclick = async () => {
-    const patch = { name: val("n"), duties: val("du").slice(0, 200), companyIds: [...document.querySelectorAll("[data-co]:checked")].map(x => x.dataset.co) };
+    const patch = { name: val("n"), email: val("sem").trim().toLowerCase().slice(0, 120), duties: val("du").slice(0, 200), companyIds: [...document.querySelectorAll("[data-co]:checked")].map(x => x.dataset.co) };
     if (!own) { patch.role = document.getElementById("r").value; patch.canCreateGroups = document.getElementById("cg").checked; patch.reports = document.getElementById("rpx").checked; }
     try { await S.updateStaff(p.uid, patch); toast("Saved"); history.back(); } catch (e) { document.getElementById("e").textContent = friendly(e); }
   };
@@ -1636,6 +1684,7 @@ function drawMe() {
     ${S.isManager() ? `<button class="btn sec" id="voc">📖 Word list for the AI</button>` : ""}
     <button class="btn sec" id="nt">Turn on notifications</button>
     <button class="btn sec" id="snd">${soundsOn() ? "🔔 Sounds on – tap to turn off" : "🔕 Sounds off – tap to turn on"}</button>
+    ${S.isOwner() ? `<button class="btn sec" id="erl">📧 Email rules – never / who is responsible</button>` : ""}
     <button class="btn sec" id="hwe">${holdWeekend() ? "⏰ Weekend messages wait for Monday 07:00 – tap to turn off" : "⏰ Weekend messages go straight away – tap to hold them for Monday 07:00"}</button>
     <button class="btn sec" id="rbk">${readBack() ? "🔊 Talk button reads back – tap to turn off" : "🔇 Talk button doesn't read back – tap to turn on"}</button>
     <button class="btn sec" id="sl">📍 Share my location now</button>
@@ -1654,6 +1703,7 @@ function drawMe() {
     ev.target.textContent = on ? "🔔 Sounds on – tap to turn off" : "🔕 Sounds off – tap to turn on";
     if (on) sound("sent");
   };
+  const erl = document.getElementById("erl"); if (erl) erl.onclick = () => push({ name: "emailRules", tab: view.tab });
   document.getElementById("hwe").onclick = ev => { const on = !holdWeekend(); try { localStorage.setItem("dc-holdwe", on ? "on" : "off"); } catch (e) {} ev.target.textContent = on ? "⏰ Weekend messages wait for Monday 07:00 – tap to turn off" : "⏰ Weekend messages go straight away – tap to hold them for Monday 07:00"; };
   document.getElementById("rbk").onclick = ev => { const on = !readBack(); setReadBack(on); ev.target.textContent = on ? "🔊 Talk button reads back – tap to turn off" : "🔇 Talk button doesn't read back – tap to turn on"; };
   document.getElementById("sl").onclick = answerLocate;
