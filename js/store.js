@@ -789,7 +789,7 @@ export async function savePlanJob(j) {
   const data = {
     farmId: j.farmId, title: String(j.title || "").trim().slice(0, 200), type: j.type || "", blocks: (j.blocks || []).slice(0, 60), allBlocks: !!j.allBlocks,
     team: j.team || "", day: j.day || "", len: Math.max(1, Math.min(60, +j.len || 1)), people: Math.max(0, Math.min(500, +j.people || 0)),
-    named: (j.named || []).slice(0, 30), anytime: !!j.anytime, updatedAt: serverTimestamp()
+    named: (j.named || []).slice(0, 30), anytime: !!j.anytime, todoId: j.todoId || "", updatedAt: serverTimestamp()
   };
   if (!data.title) throw new Error("Type what the job is.");
   if (j.id) { await updateDoc(pdoc("planJobs", j.id), data); return j.id; }
@@ -822,3 +822,8 @@ export function planDays(j, farm) {
   }
   return out;
 }
+
+// ---------- v40: week planner (drag and drop, rolling over) ----------
+export const movePlanJob = (j, to) => updateDoc(pdoc("planJobs", j.id), { team: to.team ?? j.team ?? "", day: to.anytime ? "" : (to.day ?? j.day ?? ""), anytime: !!to.anytime, updatedAt: serverTimestamp() });
+export const rollPlanJob = (j, day, len) => updateDoc(pdoc("planJobs", j.id), { day, len, rolled: (j.rolled || 0) + 1, rolledFrom: j.rolledFrom || j.day, rolledAt: serverTimestamp(), updatedAt: serverTimestamp() });
+export const setTaskDue = (taskId, due) => updateDoc(doc(db, "orgs", ORG_ID, "tasks", taskId), { due });
