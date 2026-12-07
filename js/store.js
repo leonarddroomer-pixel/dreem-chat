@@ -329,8 +329,8 @@ export async function companies() {
 // A task can be made from any message. Closing it posts "done" back into the chat it came from.
 export const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD, local time
 // Portfolios (v29): the owner's to-dos are split into these. Personal is always private (only its owner sees it).
-export const PORTFOLIOS = [["fire", "dreemFIRE"], ["fruit", "dreemFRUIT"], ["personal", "Personal"], ["other", "Other"]];
-export const portfolioName = p => (PORTFOLIOS.find(x => x[0] === p) || PORTFOLIOS[3])[1];
+export const PORTFOLIOS = [["fire", "dreemFIRE"], ["fruit", "dreemFRUIT"], ["admin", "Admin"], ["personal", "Personal"], ["other", "Other"]];
+export const portfolioName = p => (PORTFOLIOS.find(x => x[0] === p) || ["other", "Other"])[1];
 export const portfolioFor = companyId => companyId === "dreemfire" ? "fire" : companyId === "dreemfruit" ? "fruit" : "other";
 // Who sees which to-dos (v29):
 // - the owner sees all; everyone sees to-dos they are part of (people: made it, it is theirs, named on it);
@@ -396,7 +396,8 @@ export async function createTask({ chat, msgId, text, assignee, due, listId, por
     text: text.slice(0, 500), assignee, createdBy: uid, people: [...new Set([uid, assignee, ...inv])], involved: inv,
     due: due || "", status: "open", chatId: chat?.id || null, msgId: msgId || null, listId: listId || null,
     portfolio: pf, private: pf === "personal" || (!!email && assignee === uid),
-    ...(email ? { source: "email", emailLink: String(email.link || "").slice(0, 300), emailSubject: String(email.subject || "").slice(0, 200) } : {}),
+    ...(email ? { source: "email", emailLink: String(email.link || "").slice(0, 300), emailSubject: String(email.subject || "").slice(0, 200),
+      emailSummary: String(email.summary || "").slice(0, 600), emailFrom: String(email.from || "").slice(0, 200), emailThread: String(email.thread || "").slice(0, 40), emailId: String(email.gmailId || "").slice(0, 40) } : {}),
     companyId, siteId: null, block: null,
     createdAt: serverTimestamp(), doneAt: null
   });
@@ -585,10 +586,31 @@ export function watchEmailSug(cb) {
 }
 export const closeEmailSug = (s, status, taskId) => updateDoc(doc(db, "orgs", ORG_ID, "emailSug", s.id), { status, doneAt: serverTimestamp(), taskId: taskId || null });
 export async function addEmailSug(s, over = {}) {
-  const id = await createTask({ chat: null, text: over.text || s.text, assignee: over.assignee || state.user.uid, due: over.due || s.due || "", listId: over.listId || "",
-    portfolio: over.portfolio || s.portfolio || "", involved: over.involved || [], email: { link: s.link, subject: s.subject } });
+  const assignee = over.assignee || s.assignee || state.user.uid, involved = over.involved || s.involved || [];
+  const id = await createTask({ chat: null, text: over.text || s.text, assignee, due: over.due || s.due || "", listId: over.listId || "",
+    portfolio: over.portfolio || s.portfolio || "", involved, email: { link: s.link, subject: s.subject, summary: s.summary, from: s.from, thread: s.thread, gmailId: s.gmailId || s.id } });
   await closeEmailSug(s, "added", id);
+  // v46: forward the real email only to the people Leonard ticked (never automatic).
+  for (const u of over.forwardTo || []) await queueEmailFwd(s, u, over.text || s.text).catch(() => {});
   return id;
+}
+// v46: forward the original email to someone (needs their email under Admin › staff). The email reader sends it.
+export async function queueEmailFwd(s, uid, text) {
+  const p = state.staff[uid];
+  if (!p?.email) throw new Error(`Add ${p?.name || "their"} email address under ☰ › Admin – staff first.`);
+  await setDoc(doc(collection(db, "orgs", ORG_ID, "emailFwd")), { gmailId: s.gmailId || s.id, to: p.email, toName: p.name, toUid: uid, subject: String(s.subject || "").slice(0, 200),
+    text: String(text || "").slice(0, 300), by: state.user.uid, status: "wait", createdAt: serverTimestamp() });
+}
+// v46: email rules (owner) – meta/emailRules.rules [{id, from, subject, action "never"|"assign", assignee, involved}].
+export function watchEmailRules(cb) { return onSnapshot(doc(db, "orgs", ORG_ID, "meta", "emailRules"), s => cb(s.exists() ? s.data().rules || [] : []), () => cb([])); }
+export const saveEmailRules = rules => setDoc(doc(db, "orgs", ORG_ID, "meta", "emailRules"), { rules: rules.slice(0, 200), updatedAt: serverTimestamp() });
+export async function addEmailRule(r) {
+  const cur = (await getDoc(doc(db, "orgs", ORG_ID, "meta", "emailRules"))).data()?.rules || [];
+  await saveEmailRules([...cur, { id: "r" + Date.now().toString(36), from: "", subject: "", action: "never", assignee: "", involved: [], ...r }]);
+}
+export const emailAddr = from => (String(from || "").match(/<([^>]+)>/) || [null, String(from || "").trim()])[1].toLowerCase();
+// v46: "looks done" – owner says not yet (stops asking for this to-do).
+export const clearDoneHint = t => updateDoc(doc(db, "orgs", ORG_ID, "tasks", t.id), { doneHint: false });
 }
 
 // v36: calendar appointments. events/{id}: title, date (YYYY-MM-DD), start/end ("HH:MM" or ""), owner (who made it),
