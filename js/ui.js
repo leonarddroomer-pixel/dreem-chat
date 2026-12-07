@@ -1690,7 +1690,7 @@ function printReport(r) {
 const curFarm = () => plan.farms.find(f => f.id === planFarm) || plan.farms[0] || null;
 const farmPick = () => plan.farms.length > 1 ? `<select id="pfm" style="margin-left:8px">${plan.farms.map(f => `<option value="${f.id}" ${f.id === curFarm()?.id ? "selected" : ""}>${esc(f.name)}</option>`).join("")}<option value="">All farms</option></select>` : "";
 function wireFarmPick() { const e = document.getElementById("pfm"); if (e) e.onchange = () => { planFarm = e.value; render(); }; }
-let planSub = "week", planWeek = 0, pjobs = [], unsubPJ = null, pjFarm = null, pBlocks = [], pBlkFarm = null, planTeamSel = "mine", pjDraft = null;
+let planSub = null, planTodoPf = "fruit", rolledKey = "", planWeek = 0, pjobs = [], unsubPJ = null, pjFarm = null, pBlocks = [], pBlkFarm = null, planTeamSel = "mine", pjDraft = null;
 function ensurePlanData(f) {
   if (pjFarm !== f.id) {
     if (unsubPJ) unsubPJ();
@@ -1728,13 +1728,18 @@ function drawPlan(m) {
   }
   ensurePlanData(f);
   const r = S.planRights(plan, f.id);
-  const subs = [["week", "My week"], ["list", "Job list"], ["setup", "Setup"]];
+  if (!planSub) planSub = wide() && r.plan ? "grid" : "week";
+  if (planSub === "grid" && !wide()) planSub = "week";
+  if (r.plan) rollOver(f);
+  const subs = [...(wide() && r.view ? [["grid", "Week planner"]] : []), ["week", "My week"], ["list", "Job list"], ["setup", "Setup"]];
   m.innerHTML = `<div class="pad" style="padding-bottom:0"><div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px"><h2 style="margin:0">Planner</h2>${farmPick() || `<span class="small" style="margin-left:8px">${esc(f.name)}</span>`}</div></div>
     <div class="chips">${subs.map(([k, l]) => `<button data-ps="${k}" class="${planSub === k ? "on" : ""}">${l}</button>`).join("")}</div><div id="pbody"></div>`;
   wireFarmPick();
   m.querySelectorAll("[data-ps]").forEach(b => b.onclick = () => { planSub = b.dataset.ps; render(); });
   const pb = document.getElementById("pbody");
-  if (planSub === "week") drawPlanWeek(pb, f, r);
+  if (planSub === "grid") { pb.style.maxWidth = "none"; m.style.maxWidth = "none"; }
+  if (planSub === "grid") drawPlanGrid(pb, f, r);
+  else if (planSub === "week") drawPlanWeek(pb, f, r);
   else if (planSub === "list") drawPlanList(pb, f, r);
   else drawPlanSetup(pb, f, r);
 }
@@ -1768,7 +1773,11 @@ function wireJobs(root) {
   root.querySelectorAll("[data-pj]").forEach(e => e.onclick = () => push({ name: "planJob", tab: "plan", jobId: e.dataset.pj }));
   root.querySelectorAll("[data-pp]").forEach(b => b.onclick = async () => {
     const j = pjobs.find(x => x.id === b.dataset.pp); if (!j) return;
-    try { await S.setPlanProgress(j, +b.dataset.v); } catch (e) { toast(friendly(e)); }
+    try {
+      await S.setPlanProgress(j, +b.dataset.v);
+      const t = j.todoId && tasks.find(x => x.id === j.todoId);
+      if (t && (+b.dataset.v === 4) !== (t.status === "done")) await S.setTaskDone(t, +b.dataset.v === 4).catch(() => {});
+    } catch (e) { toast(friendly(e)); }
   });
 }
 
@@ -2041,4 +2050,128 @@ function drawPlanPerms() {
       planDirty = false; toast("Saved"); history.back();
     } catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
   };
+}
+
+// ---------- v40: week planner on the computer (teams × days, drag and drop, rolling over) ----------
+const TYPE_COL = { Field: ["#e3f1e6", "#1f6b3f"], "Field support": ["#e7eefb", "#244a8f"], Packshed: ["#fbe6ee", "#8f2d55"], Development: ["#f6f0d8", "#6b5a10"], Overheads: ["#eceeed", "#3c4a42"] };
+function nextWork(d, f) {
+  const x = new Date(d + "T12:00:00");
+  while (x.getDay() === 0 || (x.getDay() === 6 && !f.saturday)) x.setDate(x.getDate() + 1);
+  return x.toLocaleDateString("en-CA");
+}
+// Option C: unfinished work moves on by itself to the next working day on its team (what is left of it). Other jobs stay put;
+// a team/day that is now too full turns orange on the planner so you can move something.
+async function rollOver(f) {
+  const key = S.today() + "|" + f.id + "|" + pjobs.length;
+  if (rolledKey === key || !pjobs.length) return;
+  rolledKey = key;
+  const today = S.today(), to = nextWork(today, f), moved = [];
+  for (const j of pjobs) {
+    if (j.status === "done" || j.anytime || !j.day) continue;
+    const last = S.planDays(j, f).slice(-1)[0] || j.day;
+    if (last >= today) continue;
+    const left = Math.max(1, Math.ceil((j.len || 1) * (4 - (j.progress || 0)) / 4));
+    try { await S.rollPlanJob(j, to, left); moved.push(j); } catch (e) { break; }
+  }
+  if (moved.length) toast(`${moved.length} unfinished job${moved.length > 1 ? "s" : ""} rolled on to ${dayLabel(to)}`);
+}
+function teamLoad(f, teamId, day) {
+  return pjobs.filter(j => j.team === teamId && j.status !== "done" && !j.anytime && S.planDays(j, f).includes(day)).reduce((a, j) => a + (+j.people || 0), 0);
+}
+function miniCard(j, f, r) {
+  const t = typeOf(j.type), col = TYPE_COL[t?.area] || TYPE_COL.Overheads, e = S.planEstimate(j, plan, pBlocks, f);
+  const where = j.allBlocks ? "All blocks" : (j.blocks || []).join(", ");
+  const done = j.status === "done", prog = j.progress ? ["", "¼", "½", "¾", "✓"][j.progress] : "";
+  return `<div class="pgc" ${r.plan ? `draggable="true" data-drag="job:${j.id}"` : ""} data-pj="${j.id}" title="${esc(j.title)}" style="background:#fff;border:1px solid ${j.rolled && !done ? "#e0a96d" : "#dfe6e0"};border-radius:8px;padding:5px 7px;margin-bottom:5px;cursor:pointer;font-size:12px;line-height:1.3;${done ? "opacity:.55" : ""}">
+    <div style="display:flex;gap:4px;align-items:center"><span style="font-size:10px;font-weight:600;padding:1px 6px;border-radius:10px;background:${col[0]};color:${col[1]};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%">${esc(t?.label || "Job")}</span>${prog ? `<b style="margin-left:auto;color:#1f6b3f">${prog}</b>` : ""}</div>
+    <div style="font-weight:700;margin-top:2px">${esc(j.title)}</div>
+    <div style="color:#4a5a50">${[where && where !== j.title ? where : "", j.people ? j.people + " ppl" : "", (j.len || 1) > 1 ? j.len + " days" : "", e?.days && r.history ? "≈" + Math.round(e.mh) + " MH" : ""].filter(Boolean).map(esc).join(" · ")}${j.rolled && !done ? ` · <span style="color:#b4540a">rolled on</span>` : ""}</div></div>`;
+}
+function drawPlanGrid(pb, f, r) {
+  const today = S.today(), days = weekDates(f);
+  const all = plan.teams.filter(t => t.farmId === f.id && t.active !== false).sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+  const myTeams = r.teams === "all" ? all : all.filter(t => (r.teams || []).includes(t.id));
+  const rows = [...myTeams, ...(r.teams === "all" ? [{ id: "", name: "No team", people: 0 }] : [])];
+  const open = pjobs.filter(j => j.status !== "done");
+  const have = myTeams.reduce((a, t) => a + (+t.people || 0), 0);
+  const cap = days.map(d => { const need = pjobs.filter(j => !j.anytime && j.status !== "done" && rows.some(t => t.id === j.team) && S.planDays(j, f).includes(d)).reduce((a, j) => a + (+j.people || 0), 0); return { d, need }; });
+  const waiting = open.filter(j => !j.day && !j.anytime);
+  const pfs = [["fruit", "dreemFRUIT"], ["fire", "dreemFIRE"], ["mine", "Mine – all"], ["all", "Everyone's"]];
+  const linked = new Set(pjobs.map(j => j.todoId).filter(Boolean));
+  const todos = tasks.filter(t => t.status !== "done" && !linked.has(t.id) && (planTodoPf === "all" || (planTodoPf === "mine" ? t.assignee === S.state.me.uid : t.portfolio === planTodoPf)))
+    .sort((a, b) => String(a.due || "9").localeCompare(String(b.due || "9"))).slice(0, 60);
+  const cols = `grid-template-columns:120px repeat(${days.length},minmax(0,1fr)) minmax(0,1.1fr)`;
+  let html = `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px">
+      <button class="mini" id="pwp" aria-label="Previous week">‹</button><b>${dayLabel(days[0])} – ${dayLabel(days[days.length - 1])}</b><button class="mini" id="pwn" aria-label="Next week">›</button>
+      ${planWeek ? `<button class="mini" id="pw0">This week</button>` : ""}
+      <span class="small" style="margin-left:auto">${r.plan ? "Drag jobs and to-dos onto a team and day. Click a job to change it." : "You can see the plan; ask the owner for 'Plan / move' to change it."}</span></div>
+    <div style="display:flex;gap:10px;align-items:flex-start;padding:0 12px 12px">
+      <aside style="flex:0 0 240px;display:flex;flex-direction:column;gap:8px">
+        <div style="background:#fff;border:1px solid #e1e7e2;border-radius:12px;padding:10px">
+          <b>Job list</b> <span class="small">· ${waiting.length} not on a day</span>
+          ${r.add ? `<div style="display:flex;gap:4px;margin:6px 0"><input id="pgq" placeholder="Type a job…" style="flex:1;min-width:0;padding:7px;font-size:13px"><button class="mini" id="pgqa">Add</button></div>` : ""}
+          <div class="pgdrop" data-drop="list|" style="min-height:40px;max-height:300px;overflow:auto">${waiting.map(j => miniCard(j, f, r)).join("") || `<div class="small">Nothing waiting.</div>`}</div>
+        </div>
+        <div style="background:#fff;border:1px solid #e1e7e2;border-radius:12px;padding:10px">
+          <div style="display:flex;align-items:center;gap:6px"><b>To-do list</b><select id="pgtf" style="margin-left:auto;font-size:12px;padding:4px">${pfs.map(([k, l]) => `<option value="${k}" ${planTodoPf === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+          <div class="small" style="margin:4px 0 6px">Drag one onto a day – it gets that date and stays one to-do.</div>
+          <div style="max-height:320px;overflow:auto">${todos.map(t => `<div ${r.plan ? `draggable="true" data-drag="todo:${t.id}"` : ""} style="border:1px solid #e1e7e2;border-radius:8px;padding:5px 7px;margin-bottom:5px;font-size:12px;cursor:grab"><b>${esc(t.text)}</b><div style="color:${t.due && t.due < today ? "#b4540a" : "#4a5a50"}">${esc(nameOf(t.assignee) || "")}${t.due ? " · " + esc(t.due) : ""}</div></div>`).join("") || `<div class="small">No open to-dos here.</div>`}</div>
+        </div>
+      </aside>
+      <section style="flex:1 1 auto;min-width:0;overflow-x:auto">
+        <div style="display:grid;${cols};gap:4px;min-width:860px">
+          <div class="small" style="align-self:end">People needed<br>of ${have}</div>
+          ${cap.map(c => `<div style="background:#fff;border:1px solid #e1e7e2;border-radius:8px;padding:5px 7px;font-size:12px"><b style="color:${c.need > have ? "#b4540a" : "#1d2b22"}">${c.need}</b> / ${have}${c.need > have ? ` <span style="color:#b4540a">· ${c.need - have} short</span>` : ""}</div>`).join("")}<div></div>
+          <div></div>${days.map(d => `<div style="font-size:12px;font-weight:700;padding:2px;${d === today ? "color:#1f6b3f" : ""}">${dayLabel(d)}${d === today ? " · today" : ""}</div>`).join("")}<div style="font-size:12px;font-weight:700;padding:2px">When there is time</div>`;
+  for (const t of rows) {
+    html += `<div style="padding:6px 4px;font-size:13px"><b>${esc(t.name)}</b>${t.id ? `<div class="small">${t.people || 0} people</div>` : ""}</div>`;
+    for (const d of days) {
+      const js = pjobs.filter(j => j.team === t.id && !j.anytime && S.planDays(j, f).includes(d)), load = t.id ? teamLoad(f, t.id, d) : 0, over = t.id && load > (+t.people || 0);
+      html += `<div class="pgdrop" data-drop="${esc(t.id)}|${d}" style="min-height:58px;border-radius:8px;padding:4px;background:${over ? "#fdf1e4" : d === today ? "#eef6f0" : "#eef1ef"};${over ? "outline:2px solid #e0a96d" : ""}">${js.map(j => miniCard(j, f, r)).join("")}${over ? `<div style="font-size:11px;color:#8a4b0f">needs ${load}, has ${t.people}</div>` : ""}</div>`;
+    }
+    const any = open.filter(j => j.anytime && j.team === t.id);
+    html += `<div class="pgdrop" data-drop="${esc(t.id)}|any" style="min-height:58px;border-radius:8px;padding:4px;background:#f7f3e6">${any.map(j => miniCard(j, f, r)).join("")}</div>`;
+  }
+  html += `</div></section></div>`;
+  pb.innerHTML = html;
+  document.getElementById("pwp").onclick = () => { planWeek--; render(); };
+  document.getElementById("pwn").onclick = () => { planWeek++; render(); };
+  const w0 = document.getElementById("pw0"); if (w0) w0.onclick = () => { planWeek = 0; render(); };
+  document.getElementById("pgtf").onchange = e => { planTodoPf = e.target.value; render(); };
+  pb.querySelectorAll("[data-pj]").forEach(e => e.onclick = () => r.plan && push({ name: "planJob", tab: "plan", jobId: e.dataset.pj }));
+  const qa = document.getElementById("pgqa");
+  if (qa) {
+    const q = document.getElementById("pgq");
+    q.addEventListener("input", () => { planDirty = !!q.value; });
+    const add = async () => {
+      const text = q.value.trim(); if (!text) return;
+      qa.disabled = true; qa.textContent = "…";
+      try { const res = await S.planParse(f.id, { text }); planDirty = false; pjDraft = { jobs: res.jobs, transcript: res.transcript, source: "typed", raw: text }; push({ name: "planAdd", tab: "plan" }); }
+      catch (e) { toast(friendly(e)); qa.disabled = false; qa.textContent = "Add"; }
+    };
+    qa.onclick = add; q.onkeydown = e => { if (e.key === "Enter") add(); };
+  }
+  if (!r.plan) return;
+  pb.querySelectorAll("[data-drag]").forEach(el => el.addEventListener("dragstart", e => { e.dataTransfer.setData("text/plain", el.dataset.drag); e.dataTransfer.effectAllowed = "move"; }));
+  pb.querySelectorAll(".pgdrop").forEach(cell => {
+    cell.addEventListener("dragover", e => { e.preventDefault(); cell.style.boxShadow = "inset 0 0 0 2px #1f6b3f"; });
+    cell.addEventListener("dragleave", () => { cell.style.boxShadow = ""; });
+    cell.addEventListener("drop", async e => {
+      e.preventDefault(); cell.style.boxShadow = "";
+      const [kind, id] = (e.dataTransfer.getData("text/plain") || "").split(":"), [team, day] = cell.dataset.drop.split("|");
+      try {
+        if (kind === "job") {
+          const j = pjobs.find(x => x.id === id); if (!j) return;
+          if (team === "list") await S.movePlanJob(j, { team: j.team, day: "", anytime: false });
+          else await S.movePlanJob(j, day === "any" ? { team, anytime: true } : { team, day, anytime: false });
+        } else if (kind === "todo" && team !== "list") {
+          const t = tasks.find(x => x.id === id); if (!t) return;
+          const tm = teamOf(f, team);
+          await S.savePlanJob({ farmId: f.id, title: t.text, team, day: day === "any" ? "" : day, anytime: day === "any", len: 1, people: tm?.people || 0, todoId: t.id, source: "todo" });
+          if (day !== "any") await S.setTaskDue(t.id, day).catch(() => {});
+          toast("Planned – the to-do now has that date");
+        }
+      } catch (err) { toast(friendly(err)); }
+    });
+  });
 }
