@@ -102,7 +102,7 @@ function render() {
   const key = [view.name, view.tab || "", view.id || "", todoView].join("|");
   const keepTop = key === lastKey ? (document.getElementById("m")?.scrollTop || 0) : 0;
   ({ setup: drawSetup, login: drawLogin, home: drawHome, chat: drawChat, newGroup: drawNewGroup,
-     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe, vis: drawVis, involve: drawInvolve, event: drawEvent, vocab: drawVocab, repeats: drawRepeats, report: drawReport, planTeams: drawPlanTeams, planTypes: drawPlanTypes, planBlocks: drawPlanBlocks, planPerms: drawPlanPerms, planJob: drawPlanJob, planAdd: drawPlanAdd }[view.name] || (() => {}))();
+     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe, vis: drawVis, involve: drawInvolve, event: drawEvent, vocab: drawVocab, repeats: drawRepeats, report: drawReport, planTeams: drawPlanTeams, planTypes: drawPlanTypes, planBlocks: drawPlanBlocks, planPerms: drawPlanPerms, planJob: drawPlanJob, planAdd: drawPlanAdd, buyPerms: drawBuyPerms }[view.name] || (() => {}))();
   if (keepTop) { const m2 = document.getElementById("m"); if (m2) m2.scrollTop = keepTop; }
   lastKey = key;
   drawSide();
@@ -209,11 +209,12 @@ function drawHome() {
     });
   } else if (tab === "admin") {
     const all = Object.values(S.state.staff).sort((a, b) => a.name.localeCompare(b.name));
-    m.innerHTML = `<div class="pad"><button class="btn" id="add">Add a person</button><button class="btn sec" id="vis">👁 Who sees whose to-dos</button><button class="btn sec" id="mds">⟳ Sync responsibilities from Master Data</button></div><div class="sect">Staff (${all.length})</div>` +
+    m.innerHTML = `<div class="pad"><button class="btn" id="add">Add a person</button><button class="btn sec" id="vis">👁 Who sees whose to-dos</button><button class="btn sec" id="bpa">🛒 Who may use which buy list</button><button class="btn sec" id="mds">⟳ Sync responsibilities from Master Data</button></div><div class="sect">Staff (${all.length})</div>` +
       all.map(p => `<div class="row" data-u="${p.uid}"><div class="av">${esc(initials(p.name))}</div><div class="t"><div class="n">${esc(p.name)}${p.active ? "" : '<span class="tag">inactive</span>'}</div>
         <div class="s">${esc(p.staffId)} · ${esc(p.role)}${p.canCreateGroups ? " · can create groups" : ""} · ${esc((p.companyIds || []).join(", "))}</div></div></div>`).join("");
     document.getElementById("add").onclick = () => push({ name: "addStaff", tab });
     document.getElementById("vis").onclick = () => push({ name: "vis", tab });
+    document.getElementById("bpa").onclick = () => push({ name: "buyPerms", tab });
     document.getElementById("mds").onclick = async ev => {
       ev.target.disabled = true; toast("Reading the Master Data sheet…");
       try { const r = await S.callApi("syncDuties"); toast(`Matched ${r.matched.length}` + (r.unmatched.length ? ` · not in Master Data: ${r.unmatched.join(", ")}` : "")); }
@@ -1256,19 +1257,32 @@ function drawVis() {
 let visDirty = false;
 
 // ---------- buy list ----------
+// v41: several lists; what a person may do depends on their level on that list (S.buyLevel).
+let buySel = "all", buyPermGrid = null, unsubBuyPerms = null, buyDirty = false;
 function drawBuy(m) {
   const nm = u => S.state.staff[u]?.name || "";
   const day = ts => { const t = S.tsMs(ts); return t ? new Date(t).toLocaleDateString([], { day: "numeric", month: "short" }) : ""; };
-  const open = buys.filter(x => x.status === "open").sort((a, b) => (b.urgent ? 1 : 0) - (a.urgent ? 1 : 0) || S.tsMs(a.createdAt) - S.tsMs(b.createdAt));
-  const done = buys.filter(x => x.status !== "open").sort((a, b) => S.tsMs(b.doneAt) - S.tsMs(a.doneAt)).slice(0, 40);
-  const line = x => `<div style="flex:1;min-width:0"><div><b>${esc(x.what)}</b>${x.qty ? " · " + esc(x.qty) : ""}${x.urgent ? '<span class="tag urg">urgent</span>' : ""}</div>
+  const lists = S.buyListArr().filter(l => S.buyLevel(l.id) >= 1), lname = id => S.state.buyLists?.[id]?.name || "";
+  if (buySel !== "all" && !lists.some(l => l.id === buySel)) buySel = "all";
+  const mine = buys.filter(x => buySel === "all" || x.listId === buySel);
+  const open = mine.filter(x => x.status === "open").sort((a, b) => (b.urgent ? 1 : 0) - (a.urgent ? 1 : 0) || S.tsMs(a.createdAt) - S.tsMs(b.createdAt));
+  const done = mine.filter(x => x.status !== "open").sort((a, b) => S.tsMs(b.doneAt) - S.tsMs(a.doneAt)).slice(0, 40);
+  const canAdd = lists.some(l => S.buyLevel(l.id) >= 2);
+  const line = x => `<div style="flex:1;min-width:0"><div><b>${esc(x.what)}</b>${x.qty ? " · " + esc(x.qty) : ""}${x.urgent ? '<span class="tag urg">urgent</span>' : ""}${buySel === "all" && lists.length > 1 ? `<span class="tag">${esc(lname(x.listId))}</span>` : ""}</div>
     <div class="small">${[x.forr, x.byName || nm(x.by), day(x.createdAt), x.buyer ? "to buy: " + nm(x.buyer) : "", x.notes].filter(Boolean).map(esc).join(" · ")}</div></div>`;
-  m.innerHTML = `<div class="pad" style="padding-bottom:4px"><button class="btn sec" id="nb">＋ Add something to buy</button></div>
-    <div class="sect">Still to buy (${open.length})</div>` +
-    (open.map(x => `<div class="check buy${x.urgent ? " urg" : ""}">${line(x)}<div class="bb"><button class="mini" data-bb="${x.id}">Bought ✓</button><button class="mini no" data-bn="${x.id}">Not needed</button></div></div>`).join("")
-      || `<div class="pad small">Nothing on the list. Tap ＋, or tap a message in a chat and choose "Add to buy list".</div>`) +
+  const btns = x => { const lv = S.buyLevel(x.listId); return (lv >= 3 ? `<button class="mini" data-bb="${x.id}">Bought ✓</button><button class="mini no" data-bn="${x.id}">Not needed</button>` : "") + (lv >= 4 || (x.by === S.state.user.uid && lv >= 2) ? `<button class="mini" data-be="${x.id}" title="Change">✏️</button>` : ""); };
+  if (S.state.buyLists == null || S.state.buyMine == null) { m.innerHTML = `<div class="pad small">Loading…</div>`; return; }
+  if (!lists.length) { m.innerHTML = `<div class="pad small">You don't have a buy list yet. Ask Leonard to give you one.</div>` + (S.isOwner() ? `<div class="pad"><button class="btn" id="bst">Set up the buy lists</button></div>` : ""); const bs = document.getElementById("bst"); if (bs) bs.onclick = () => push({ name: "buyPerms", tab: "buy" }); return; }
+  m.innerHTML = (lists.length > 1 ? `<div class="chips"><button data-bl="all" class="${buySel === "all" ? "on" : ""}">All</button>${lists.map(l => { const n = buys.filter(x => x.listId === l.id && x.status === "open").length; return `<button data-bl="${l.id}" class="${buySel === l.id ? "on" : ""}">${esc(l.name)}${n ? ` (${n})` : ""}</button>`; }).join("")}${S.isOwner() ? `<button id="bpm" title="Who may use which list">⚙️</button>` : ""}</div>` : "")
+    + (canAdd ? `<div class="pad" style="padding-bottom:4px"><button class="btn sec" id="nb">＋ Add something to buy</button></div>` : "")
+    + `<div class="sect">Still to buy (${open.length})</div>` +
+    (open.map(x => `<div class="check buy${x.urgent ? " urg" : ""}">${line(x)}<div class="bb">${btns(x)}</div></div>`).join("")
+      || `<div class="pad small">Nothing on the list.${canAdd ? ' Tap ＋, or tap a message in a chat and choose "Add to buy list".' : ""}</div>`) +
     (done.length ? `<div class="sect">Done (last 14 days)</div>` + done.map(x => `<div class="check buy done">${line(x)}<div class="small" style="text-align:right;flex:none">${x.status === "bought" ? "Bought" : "Not needed"}<br>${esc(x.doneName || nm(x.doneBy))} · ${day(x.doneAt)}</div></div>`).join("") : "");
-  document.getElementById("nb").onclick = () => push({ name: "newBuy", tab: "buy", text: "" });
+  m.querySelectorAll("[data-bl]").forEach(b => b.onclick = () => { buySel = b.dataset.bl; render(); });
+  const pm = document.getElementById("bpm"); if (pm) pm.onclick = () => push({ name: "buyPerms", tab: "buy" });
+  const nb = document.getElementById("nb"); if (nb) nb.onclick = () => push({ name: "newBuy", tab: "buy", text: "", listId: buySel !== "all" ? buySel : "" });
+  m.querySelectorAll("[data-be]").forEach(b => b.onclick = () => push({ name: "newBuy", tab: "buy", buyId: b.dataset.be }));
   const act = (sel, op) => m.querySelectorAll(sel).forEach(b => b.onclick = async () => {
     const x = buys.find(y => y.id === (b.dataset.bb || b.dataset.bn)); if (!x) return;
     if (op === "no" && !confirm(`Take "${x.what}" off the list – not needed any more?`)) return;
@@ -1279,25 +1293,82 @@ function drawBuy(m) {
 }
 function drawNewBuy() {
   const me = S.state.me, chat = view.chatId && S.state.chats.find(c => c.id === view.chatId);
+  const item = view.buyId && buys.find(x => x.id === view.buyId);
+  if (view.buyId && !item) return history.back();
+  const lvl = item ? S.buyLevel(item.listId) : 0, manage = lvl >= 4;
+  const lists = S.buyListArr().filter(l => S.buyLevel(l.id) >= 2 || (item && l.id === item.listId));
+  const pick = item ? item.listId : (view.listId && lists.some(l => l.id === view.listId) ? view.listId : lists[0]?.id);
   const people = Object.values(S.state.staff).filter(p => p && p.active).sort((a, b) => a.name.localeCompare(b.name));
-  let forr = "", urgent = false;
-  h(`<header><button id="bk">←</button><h1>Add to buy list</h1></header><main class="pad">
-    <label>What must be bought</label><input id="bw" type="text" value="${esc(view.text || "")}" placeholder="e.g. hairnets, blue plasters, 20 L Cratewash">
-    <label>How many</label><input id="bq" type="text" placeholder="e.g. 2 boxes">
-    <label>For</label><div class="chips" style="padding:0">${BUYFOR.map(f => `<button data-f="${f}">${f}</button>`).join("")}</div>
-    <div class="check" style="padding:10px 0;border:0"><input type="checkbox" id="bu"><label for="bu" style="margin:0">Urgent – needed today / tomorrow</label></div>
-    <label>Who buys it</label><select id="bb"><option value="">Anyone</option>${people.map(p => `<option value="${p.uid}">${esc(p.uid === me.uid ? "Me (" + p.name + ")" : p.name)}</option>`).join("")}</select>
-    <label>Notes (shop, size, brand, what is left …)</label><textarea id="bn" rows="2" style="width:100%;font:inherit;padding:10px;border:1px solid #ccc;border-radius:8px"></textarea>
-    <button class="btn" id="go">Add to the buy list</button><div class="err" id="e"></div>
-    <div class="small" style="margin-top:10px">${chat ? 'A note is posted in this chat, and a "bought" message when it is ticked off. ' : ""}The person who buys it gets a notification${chat ? "" : " (if nobody is chosen, managers are told about urgent items)"}.</div></main>`);
+  let forr = item?.forr || "";
+  h(`<header><button id="bk">←</button><h1>${item ? "Change buy item" : "Add to buy list"}</h1></header><main class="pad">
+    ${lists.length > 1 || item ? `<label>Which buy list</label><select id="bl" ${item && !manage ? "disabled" : ""}>${lists.map(l => `<option value="${l.id}" ${l.id === pick ? "selected" : ""}>${esc(l.name)}</option>`).join("")}</select>` : ""}
+    <label>What must be bought</label><input id="bw" type="text" value="${esc(item ? item.what : view.text || "")}" placeholder="e.g. hairnets, blue plasters, 20 L Cratewash">
+    <label>How many</label><input id="bq" type="text" value="${esc(item?.qty || "")}" placeholder="e.g. 2 boxes">
+    <label>For</label><div class="chips" style="padding:0">${BUYFOR.map(f => `<button data-f="${f}" class="${f === forr ? "on" : ""}">${f}</button>`).join("")}</div>
+    <div class="check" style="padding:10px 0;border:0"><input type="checkbox" id="bu" ${item?.urgent ? "checked" : ""}><label for="bu" style="margin:0">Urgent – needed today / tomorrow</label></div>
+    <label>Who buys it</label><select id="bb"><option value="">Anyone</option>${people.map(p => `<option value="${p.uid}" ${item?.buyer === p.uid ? "selected" : ""}>${esc(p.uid === me.uid ? "Me (" + p.name + ")" : p.name)}</option>`).join("")}</select>
+    <label>Notes (shop, size, brand, what is left …)</label><textarea id="bn" rows="2" style="width:100%;font:inherit;padding:10px;border:1px solid #ccc;border-radius:8px">${esc(item?.notes || "")}</textarea>
+    <button class="btn" id="go">${item ? "Save" : "Add to the buy list"}</button>${item ? `<button class="btn sec" id="del" style="margin-top:8px">🗑 Delete it</button>` : ""}<div class="err" id="e"></div>
+    ${item ? "" : `<div class="small" style="margin-top:10px">${chat ? 'A note is posted in this chat, and a "bought" message when it is ticked off. ' : ""}The person who buys it gets a notification${chat ? "" : " (if nobody is chosen, the people who buy for that list are told about urgent items)"}.</div>`}</main>`);
   document.getElementById("bk").onclick = () => history.back();
   document.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { forr = forr === b.dataset.f ? "" : b.dataset.f; document.querySelectorAll("[data-f]").forEach(x => x.classList.toggle("on", x.dataset.f === forr)); });
+  const listOf = () => document.getElementById("bl")?.value || pick;
+  if (!lists.length) { document.getElementById("e").textContent = "You may not add to any buy list – ask Leonard."; document.getElementById("go").disabled = true; }
+  const del = document.getElementById("del");
+  if (del) del.onclick = async () => { if (!confirm(`Delete "${item.what}" from the buy list?`)) return; try { await S.deleteBuy(item); toast("Deleted"); history.back(); } catch (e) { toast(friendly(e)); } };
   document.getElementById("go").onclick = async ev => {
     ev.target.disabled = true;
     try {
-      await S.createBuy({ chat, msgId: view.msgId, what: val("bw"), qty: val("bq"), forr, urgent: document.getElementById("bu").checked, notes: document.getElementById("bn").value, buyer: document.getElementById("bb").value });
-      toast("Added to the buy list"); history.back();
+      const o = { what: val("bw"), qty: val("bq"), forr, urgent: document.getElementById("bu").checked, notes: document.getElementById("bn").value, buyer: document.getElementById("bb").value };
+      if (item) { await S.updateBuy(item, { ...o, listId: manage ? listOf() : undefined }); toast("Saved"); }
+      else { await S.createBuy({ chat, msgId: view.msgId, ...o, listId: listOf() }); toast("Added to the buy list"); }
+      history.back();
     } catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
+  };
+}
+// Owner: the buy lists (name, level for people with no tick) and a grid people × lists.
+function drawBuyPerms() {
+  if (!S.isOwner()) return go({ name: "home", tab: "buy" });
+  if (!unsubBuyPerms) unsubBuyPerms = S.watchBuyPerms(g => { buyPermGrid = g; if (view.name === "buyPerms" && !buyDirty) drawBuyPerms(); });
+  const lists = S.buyListArr(), ownerUid = S.state.me.uid;
+  const staff = Object.values(S.state.staff).filter(p => p.active && p.uid !== ownerUid).sort((a, b) => a.name.localeCompare(b.name));
+  const g = buyPermGrid || {};
+  const opt = (sel, withDef, def) => (withDef ? `<option value="" ${sel == null ? "selected" : ""}>(${S.BUY_LEVELS.find(([n]) => n === def)?.[1] || "–"})</option>` : "") + S.BUY_LEVELS.map(([n, l]) => `<option value="${n}" ${sel === n ? "selected" : ""}>${l}</option>`).join("");
+  h(`<header><button id="bk">←</button><h1>Who may use which buy list</h1></header><main>
+    ${!lists.length ? `<div class="pad"><div class="small">There are no buy lists yet. This makes dreemFRUIT farm, Packshed, dreemFIRE and Personal / house, and puts everything already on the buy list on dreemFRUIT farm.</div><button class="btn" id="bst">Make the first buy lists</button></div>` : `
+    <div class="pad small"><b>See</b> = sees the whole list · <b>Add</b> = also adds · <b>Buy</b> = also ticks off "Bought / Not needed" and gets the notifications · <b>Manage</b> = also changes, moves and deletes items. You always have Manage. A cell in brackets uses the list's normal level.</div>
+    <div class="sect">Lists</div>
+    <div class="pad">${lists.map(l => `<div class="check" style="gap:8px"><input type="text" data-ln="${l.id}" value="${esc(l.name)}" style="flex:1"><label class="small" style="margin:0">Normal level</label><select data-ld="${l.id}">${opt(l.def || 0, false)}</select></div>`).join("")}
+      <div class="check" style="gap:8px"><input type="text" id="nln" placeholder="New list name, e.g. Workshop" style="flex:1"><button class="mini" id="nla">＋ Add list</button></div></div>
+    <div class="sect">People</div>
+    <div class="visw"><table class="vis"><thead><tr><th></th>${lists.map(l => `<th>${esc(l.name)}</th>`).join("")}</tr></thead>
+    <tbody>${staff.map(p => `<tr><th>${esc(p.name)}${p.role === "manager" ? '<div class="small">manager</div>' : ""}</th>${lists.map(l => `<td><select data-pu="${p.uid}" data-pl="${l.id}">${opt((g[p.uid] || {})[l.id] ?? null, true, l.def || 0)}</select></td>`).join("")}</tr>`).join("")}</tbody></table></div>
+    <div class="pad"><button class="btn" id="bps">Save</button><div class="small" id="bmsg"></div></div>`}</main>`);
+  document.getElementById("bk").onclick = () => { buyDirty = false; history.back(); };
+  const st = document.getElementById("bst");
+  if (st) st.onclick = async () => { st.disabled = true; try { const r = await S.buyStart(); toast(`Buy lists made – ${r.moved} items put on dreemFRUIT farm`); } catch (e) { toast(friendly(e)); st.disabled = false; } };
+  if (!lists.length) return;
+  const mark = () => { buyDirty = true; document.getElementById("bmsg").textContent = "Not saved yet"; };
+  document.querySelector("main").addEventListener("change", mark);
+  document.getElementById("nla").onclick = async () => {
+    const n = val("nln"); if (!n) return;
+    const id = n.toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 20) || "list" + Date.now();
+    if (S.state.buyLists[id]) return toast("There is already a list like that");
+    try { await S.saveBuyLists({ ...S.state.buyLists, [id]: { name: n.slice(0, 40), order: lists.length + 1, def: 0 } }); toast("List added – tick who may use it"); } catch (e) { toast(friendly(e)); }
+  };
+  document.getElementById("bps").onclick = async ev => {
+    ev.target.disabled = true;
+    try {
+      const nl = {};
+      for (const l of lists) nl[l.id] = { name: (document.querySelector(`[data-ln="${l.id}"]`).value.trim() || l.name).slice(0, 40), order: l.order ?? 99, def: +document.querySelector(`[data-ld="${l.id}"]`).value };
+      if (JSON.stringify(nl) !== JSON.stringify(Object.fromEntries(lists.map(l => [l.id, { name: l.name, order: l.order ?? 99, def: l.def || 0 }])))) await S.saveBuyLists(nl);
+      for (const p of staff) {
+        const o = {};
+        document.querySelectorAll(`[data-pu="${p.uid}"]`).forEach(s => { if (s.value !== "") o[s.dataset.pl] = +s.value; });
+        if (JSON.stringify(o) !== JSON.stringify(g[p.uid] || {})) await S.saveBuyPerms(p.uid, o);
+      }
+      buyDirty = false; toast("Saved – it applies straight away"); drawBuyPerms();
+    } catch (e) { toast(friendly(e)); ev.target.disabled = false; }
   };
 }
 
