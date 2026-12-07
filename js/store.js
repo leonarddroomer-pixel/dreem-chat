@@ -235,6 +235,27 @@ export function sendText(chat, text, reply = null) {
   // Not awaited: Firestore shows it at once and sends when there is signal; then the server pushes it.
   b.commit().then(() => { emit({ type: "sent" }); notifyServer(chat.id, ref.id); }).catch(e => emit({ type: "error", error: e }));
 }
+// v45: send later. scheduled/{id} {chatId, from, text, reply?, sendAt, createdAt}; the server's 5-minute cron posts it
+// as a normal message from the sender at sendAt (then deletes this record). Only the sender sees or cancels it.
+export function scheduleText(chat, text, sendAt, reply = null) {
+  text = String(text || "").trim(); if (!text) return Promise.resolve();
+  return setDoc(doc(collection(db, "orgs", ORG_ID, "scheduled")), { chatId: chat.id, from: state.user.uid, text: text.slice(0, 4000),
+    sendAt: sendAt instanceof Date ? sendAt : new Date(sendAt), createdAt: serverTimestamp(), ...(reply ? { reply: replyRef(reply) } : {}) });
+}
+export function watchScheduled(cb) {
+  return onSnapshot(query(collection(db, "orgs", ORG_ID, "scheduled"), where("from", "==", state.user.uid)),
+    s => cb(s.docs.map(d => ({ id: d.id, ...d.data(TS) }))), () => cb([]));
+}
+export const cancelScheduled = id => deleteDoc(doc(db, "orgs", ORG_ID, "scheduled", id));
+// Next Monday 07:00 (or today 07:00 if it is Monday before 07:00), in the phone's time.
+export function nextMonday7(from = new Date()) {
+  const d = new Date(from); d.setHours(7, 0, 0, 0);
+  const add = (8 - d.getDay()) % 7; d.setDate(d.getDate() + (add === 0 && from >= d ? 7 : add));
+  return d;
+}
+export const isWeekend = (d = new Date()) => d.getDay() === 0 || d.getDay() === 6;
+// v45: undo for a bought / not needed tick.
+export const setBuyOpen = item => updateDoc(doc(db, "orgs", ORG_ID, "buy", item.id), { status: "open", doneAt: null, doneBy: null, doneName: null });
 // Voice note stored inside the message (small Opus/AAC recording as a data URL, max ~3 minutes).
 export const MAX_VOICE_CHARS = 900000;
 export function sendVoice(chat, dataUrl, seconds, reply = null) {
@@ -373,7 +394,7 @@ export async function createTask({ chat, msgId, text, assignee, due, listId, por
   const inv = [...new Set(involved || [])].filter(u => u && u !== assignee);
   b.set(ref, {
     text: text.slice(0, 500), assignee, createdBy: uid, people: [...new Set([uid, assignee, ...inv])], involved: inv,
-    due: due || today(), status: "open", chatId: chat?.id || null, msgId: msgId || null, listId: listId || null,
+    due: due || "", status: "open", chatId: chat?.id || null, msgId: msgId || null, listId: listId || null,
     portfolio: pf, private: pf === "personal" || (!!email && assignee === uid),
     ...(email ? { source: "email", emailLink: String(email.link || "").slice(0, 300), emailSubject: String(email.subject || "").slice(0, 200) } : {}),
     companyId, siteId: null, block: null,
@@ -383,7 +404,7 @@ export async function createTask({ chat, msgId, text, assignee, due, listId, por
   if (chat) {
     const who = assignee === uid ? "me" : (state.staff[assignee]?.name || "");
     const withWho = inv.length ? ` (with ${inv.map(u => u === uid ? "me" : (state.staff[u]?.name || "").split(" ")[0]).join(", ")})` : "";
-    const line = `📌 To-do for ${who}${withWho}: ${text}` + (due && due !== today() ? ` (by ${due})` : " (today)");
+    const line = `📌 To-do for ${who}${withWho}: ${text}` + (due ? (due === today() ? " (today)" : ` (by ${due})`) : "");
     mref = doc(collection(db, "orgs", ORG_ID, "chats", chat.id, "messages"));
     b.set(mref, { from: uid, type: "text", text: line.slice(0, 4000), at: serverTimestamp(), companyId: chat.companyId || null, siteId: null, taskId: ref.id });
     b.update(doc(db, "orgs", ORG_ID, "chats", chat.id), { lastText: line.slice(0, 120), lastAt: serverTimestamp(), lastFrom: uid });
