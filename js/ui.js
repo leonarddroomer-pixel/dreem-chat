@@ -879,7 +879,7 @@ function printTodos(list, title) {
 // ---------- calendar (v36) ----------
 // Lives inside the To-do tab (📋 List / 📅 Calendar). Shows to-dos by due date (for the person picked in the list's
 // picker; mine = mine + the ones I'm involved in) and my appointments. Week view (default) and month view.
-const calToggle = () => `<div class="chips vw"><button data-vw="list" class="${todoView === "list" ? "on" : ""}">📋 List</button><button data-vw="cal" class="${todoView === "cal" ? "on" : ""}">📅 Calendar</button></div>`;
+const calToggle = () => `<div class="chips vw"><button data-vw="list" class="${todoView === "list" ? "on" : ""}">📋 List</button><button data-vw="cal" class="${todoView === "cal" ? "on" : ""}">📅 Calendar</button>${wide() && todoPeople().length ? `<button data-vw="people" class="${todoView === "people" ? "on" : ""}">👥 Per person</button>` : ""}</div>`;
 const wireCalToggle = m => m.querySelectorAll("[data-vw]").forEach(b => b.onclick = () => { todoView = b.dataset.vw; render(); });
 const ymd = d => d.toLocaleDateString("en-CA");
 const addDays = (s, n) => { const d = new Date(s + "T12:00:00"); d.setDate(d.getDate() + n); return ymd(d); };
@@ -977,7 +977,36 @@ function drawEvent() {
 }
 
 // ---------- to-do list ----------
+// People whose to-do list I may see besides my own (owner: everyone; others: the owner's grid), A–Z.
+function todoPeople() {
+  const me = S.state.me;
+  if (!me) return [];
+  return (S.isOwner() ? Object.values(S.state.staff).filter(p => p.active && p.uid !== me.uid).map(p => p.uid) : Object.keys(S.state.todoSee || {}).filter(u => u !== me.uid))
+    .filter(u => S.state.staff[u]).sort((a, b) => S.state.staff[a].name.localeCompare(S.state.staff[b].name));
+}
+// v41 (computer only): 👥 Per person – one column per person, each a long list of their open to-dos (late first, then by date).
+function drawPeopleCols(m) {
+  const me = S.state.me, td = S.today(), nm = u => S.state.staff[u]?.name || "?";
+  const who = [me.uid, ...todoPeople()];
+  const col = u => {
+    const l = tasks.filter(t => t.status === "open" && t.assignee === u).sort((a, b) => String(a.due || "9").localeCompare(String(b.due || "9")));
+    const late = l.filter(t => t.due && t.due < td).length;
+    return `<div class="pcol"><div class="pc-h"><b>${esc(u === me.uid ? "Me (" + nm(u) + ")" : nm(u))}</b> <span class="small">${l.length} open${late ? ` · <span class="lt">${late} late</span>` : ""}</span></div>
+      <div class="pc-l">${l.map(t => {
+        const lt = t.due && t.due < td, by = t.createdBy !== u ? nm(t.createdBy).split(" ")[0] : "";
+        return `<label class="pc-r ${lt ? "late" : ""}"><input type="checkbox" data-tk="${t.id}" ${S.canTick(t) ? "" : 'disabled title="Only the responsible person can tick this off"'}><span><span class="pc-t">${esc(t.text)}</span><span class="small">${t.due === td ? "Today" : lt ? "Overdue · " + esc(t.due) : esc(t.due || "")}${by ? " · from " + esc(by) : ""}${t.private ? " · 🔒" : ""}</span></span></label>`;
+      }).join("") || '<div class="small pc-e">Nothing open 🎉</div>'}</div></div>`;
+  };
+  m.innerHTML = calToggle() + `<div class="pcols">${who.map(col).join("")}</div>`;
+  wireCalToggle(m);
+  m.querySelectorAll("[data-tk]").forEach(cb => cb.onchange = async () => {
+    const t = tasks.find(x => x.id === cb.dataset.tk);
+    try { await S.setTaskDone(t, cb.checked); if (cb.checked) toast("Done ✓"); } catch (e) { toast(friendly(e)); cb.checked = !cb.checked; }
+  });
+}
 function drawTodo(m) {
+  if (todoView === "people" && !(wide() && todoPeople().length)) todoView = "list";
+  if (todoView === "people") return drawPeopleCols(m);
   if (todoView === "cal") return drawCal(m);
   if (listSel === "ship" && ships) return drawShip(m);
   if (listSel === "ship") listSel = "all";
