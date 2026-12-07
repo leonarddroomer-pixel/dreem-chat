@@ -280,3 +280,8 @@ body.wide .fab { display:none; }
 .slov { position:fixed; inset:0; background:rgba(0,0,0,.35); z-index:20; display:flex; align-items:flex-end; justify-content:center; }
 .slbox { background:#fff; width:100%; max-width:420px; border-radius:16px 16px 0 0; padding:14px; display:flex; flex-direction:column; gap:8px; }
 @media (min-width:900px) { .slov { align-items:center; } .slbox { border-radius:16px; } }
+
+/* v46: email summary on to-dos, "looks done" hint */
+.esum { margin-top:4px; font-size:13px; }
+.esum summary { cursor:pointer; color:#1f6b3f; }
+.dhint { margin-top:4px; background:#e8f5ea; border-radius:8px; padding:4px 8px; font-size:13px; }
