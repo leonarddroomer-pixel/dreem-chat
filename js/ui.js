@@ -25,6 +25,23 @@ function toast(msg) {
   t.textContent = msg; t.hidden = false;
   clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), 3000);
 }
+// v45: a toast with an Undo button for about 4 seconds. onUndo runs if tapped; onGo runs when the time is up (optional).
+function undoBar(msg, onUndo, onGo, ms = 4000) {
+  let el = document.getElementById("undo");
+  if (el && el._go) { clearTimeout(el._t); const g = el._go; el._go = null; g(); }
+  if (!el) { el = document.createElement("div"); el.id = "undo"; document.body.appendChild(el); }
+  el.innerHTML = `<span>${esc(msg)}</span><button>Undo</button>`; el.hidden = false;
+  el._go = onGo || (() => {});
+  el.querySelector("button").onclick = () => { clearTimeout(el._t); el._go = null; el.hidden = true; try { onUndo(); } catch (e) { toast(friendly(e)); } };
+  el._t = setTimeout(() => { el.hidden = true; const g = el._go; el._go = null; if (g) g(); }, ms);
+}
+// If the app is closed or hidden while something waits, do it straight away (a message is never lost).
+function flushUndo() { const el = document.getElementById("undo"); if (el && el._go) { clearTimeout(el._t); const g = el._go; el._go = null; el.hidden = true; g(); } }
+document.addEventListener("visibilitychange", () => { if (document.hidden) flushUndo(); });
+window.addEventListener("pagehide", flushUndo);
+const holdWeekend = () => { try { return localStorage.getItem("dc-holdwe") === "on"; } catch (e) { return false; } };
+const whenLabel = d => d.toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+let scheduled = [], unsubSched = null, pendingShare = null;
 function friendly(e) {
   const c = e?.code || "";
   if (c.includes("invalid-credential") || c.includes("wrong-password") || c.includes("user-not-found")) return "Wrong name or PIN.";
@@ -69,9 +86,12 @@ async function boot() {
       unsubBuy = S.watchBuy(l => { buys = l; if (view.name === "home") render(); });
       unsubNotes = S.watchNotes(l => { notes = l; if (view.name === "home" && view.tab === "notes") render(); });
       unsubSug = S.watchSuggestions(l => { suggestions = l; if (view.name === "chat") drawMessages(lastList); });
+      if (unsubSched) unsubSched();
+      unsubSched = S.watchScheduled(l => { scheduled = l; drawSchedBar(); });
       view = { name: "home", tab: "chats" }; askNotify(); S.startLocationSharing();
       if (new URLSearchParams(location.search).has("locate")) { history.replaceState({}, "", "./"); answerLocate(); }
       // Home-screen shortcut "Talk" (long-press the app icon on Android) opens straight into push-to-talk.
+      if (new URLSearchParams(location.search).has("share")) { history.replaceState({}, "", "./"); const sh = await readShare(); if (sh && (sh.text || sh.files.length)) { view = { name: "shareTo", share: sh }; return render(); } }
       if (new URLSearchParams(location.search).has("talk")) { history.replaceState({}, "", "./"); setTimeout(startTalk, 300); }
       else setTimeout(talkQueueRun, 4000);
       return render();
@@ -102,7 +122,7 @@ function render() {
   const key = [view.name, view.tab || "", view.id || "", todoView].join("|");
   const keepTop = key === lastKey ? (document.getElementById("m")?.scrollTop || 0) : 0;
   ({ setup: drawSetup, login: drawLogin, home: drawHome, chat: drawChat, newGroup: drawNewGroup,
-     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe, vis: drawVis, involve: drawInvolve, event: drawEvent, vocab: drawVocab, repeats: drawRepeats, report: drawReport, planTeams: drawPlanTeams, planTypes: drawPlanTypes, planBlocks: drawPlanBlocks, planPerms: drawPlanPerms, planJob: drawPlanJob, planAdd: drawPlanAdd, buyPerms: drawBuyPerms }[view.name] || (() => {}))();
+     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe, vis: drawVis, involve: drawInvolve, event: drawEvent, vocab: drawVocab, repeats: drawRepeats, report: drawReport, planTeams: drawPlanTeams, planTypes: drawPlanTypes, planBlocks: drawPlanBlocks, planPerms: drawPlanPerms, planJob: drawPlanJob, planAdd: drawPlanAdd, buyPerms: drawBuyPerms, shareTo: drawShareTo }[view.name] || (() => {}))();
   if (keepTop) { const m2 = document.getElementById("m"); if (m2) m2.scrollTop = keepTop; }
   lastKey = key;
   drawSide();
@@ -303,7 +323,8 @@ function drawChat() {
     <input type="file" id="fcam" accept="image/*" capture="environment" hidden><input type="file" id="fimg" accept="image/*" multiple hidden><input type="file" id="fdoc" hidden>
     ${c.archived ? `<div class="archbar">🗄 This group is archived – read only.${S.isOwner() ? " Restore it under ⓘ." : ""}</div>` : ""}
     <div class="rbar" id="rbar" hidden></div>
-    <div class="compose" id="cmp" ${c.archived ? "hidden" : ""}><button id="clip" class="x" title="Photo or file">${ICON_CLIP}</button><textarea id="tx" rows="1" placeholder="Message"></textarea><button id="sd" title="Voice note">${ICON_MIC}</button></div>
+    <div class="compose" id="cmp" ${c.archived ? "hidden" : ""}><button id="clip" class="x" title="Photo or file">${ICON_CLIP}</button><textarea id="tx" rows="1" placeholder="Message"></textarea><button id="sl" class="x" title="Send later" hidden>⏰</button><button id="sd" title="Voice note">${ICON_MIC}</button></div>
+    <div class="schbar" id="schb" hidden></div>
     <div class="compose rec" id="rec" hidden><button id="rx" class="x" title="Cancel">✕</button><div class="rt"><span class="rdot"></span><span id="rtm">0:00</span><span class="small">Recording – tap ➤ to send</span></div><button id="rs" title="Send voice note">${ICON_SEND}</button></div>`);
   drawChatHeader();
   wireTabs();
@@ -357,10 +378,43 @@ function drawChat() {
       S.editMessage(cur, ed, tx.value, last).then(() => toast("Message changed")).catch(e => toast(friendly(e)));
       setEdit(null); tx.value = ""; tx.style.height = ""; sd.blur(); return;
     }
-    if (!tx.value.trim()) return; S.sendText(cur, tx.value, replyFor()); setReply(null); tx.value = ""; tx.style.height = ""; sd.blur(); tx.focus();
+    if (!tx.value.trim()) return;
+    const text = tx.value, rp = replyFor();
+    const restore = () => { if (view.name === "chat" && view.id === cur.id) { const x = document.getElementById("tx"); if (x) { x.value = text; x.dispatchEvent(new Event("input")); x.focus(); } } else toast("Not sent"); };
+    setReply(null); tx.value = ""; tx.style.height = ""; sd.blur(); tx.focus();
+    // v45: weekend hold (☰ setting) – sent Saturday/Sunday goes out Monday 07:00.
+    if (holdWeekend() && S.isWeekend()) {
+      const at = S.nextMonday7();
+      S.scheduleText(cur, text, at, rp).then(() => undoBar("Will go " + whenLabel(at), () => { const s = scheduled.filter(x => x.chatId === cur.id && x.text === text.trim()).pop(); if (s) S.cancelScheduled(s.id); restore(); }, null, 5000)).catch(e => toast(friendly(e)));
+      return;
+    }
+    // v45: Undo – the message waits about 4 seconds before it really goes.
+    undoBar("Sending…", restore, () => S.sendText(cur, text, rp));
+  };
+  // v45: ⏰ send later
+  const sl = document.getElementById("sl");
+  sl.onclick = () => {
+    const text = tx.value.trim(); if (!text) return;
+    const cur = S.state.chats.find(x => x.id === view.id), now = new Date();
+    const tom = new Date(now); tom.setDate(tom.getDate() + 1); tom.setHours(7, 0, 0, 0);
+    const opts = [["Monday 07:00", S.nextMonday7()], ["Tomorrow 07:00", tom], ["In 1 hour", new Date(now.getTime() + 3600e3)]];
+    const ov = document.createElement("div"); ov.className = "slov";
+    const loc = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    ov.innerHTML = `<div class="slbox"><b>Send later</b>${opts.map(([l, d], i) => `<button class="btn sec" data-o="${i}">${l} <span class="small">· ${whenLabel(d)}</span></button>`).join("")}
+      <label class="small">Or pick a time</label><input type="datetime-local" id="slt" value="${loc(tom)}" style="width:100%;padding:8px">
+      <button class="btn" id="slg">Send at this time</button><button class="btn sec" id="slx">Cancel</button></div>`;
+    document.body.appendChild(ov);
+    const go = async d => {
+      if (!(d > new Date())) return toast("Pick a time in the future");
+      ov.remove();
+      try { await S.scheduleText(cur, text, d, replyFor()); setReply(null); tx.value = ""; tx.style.height = ""; setBtn(); toast("⏰ Will go " + whenLabel(d)); } catch (e) { toast(friendly(e)); }
+    };
+    ov.querySelectorAll("[data-o]").forEach(b => b.onclick = () => go(opts[+b.dataset.o][1]));
+    ov.querySelector("#slg").onclick = () => go(new Date(ov.querySelector("#slt").value));
+    ov.querySelector("#slx").onclick = () => ov.remove();
   };
   const sd = document.getElementById("sd");
-  const setBtn = () => { const has = !!tx.value.trim(); sd.innerHTML = has ? ICON_SEND : ICON_MIC; sd.title = has ? "Send" : "Voice note"; };
+  const setBtn = () => { const has = !!tx.value.trim(); sd.innerHTML = has ? ICON_SEND : ICON_MIC; sd.title = has ? "Send" : "Voice note"; sl.hidden = !has; };
   sd.onclick = () => tx.value.trim() ? (send(), setBtn()) : startVoice();
   tx.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && window.matchMedia("(pointer:fine)").matches) { e.preventDefault(); send(); setBtn(); } });
   tx.addEventListener("input", () => { tx.style.height = ""; tx.style.height = Math.min(tx.scrollHeight, 120) + "px"; setBtn(); });
@@ -371,6 +425,42 @@ function drawChat() {
   older = []; cursor = null;
   if (unsubMsgs) unsubMsgs();
   unsubMsgs = S.watchMessages(c.id, (list, cur) => { if (!older.length) cursor = cur; drawMessages(list); S.markRead(c.id).catch(() => {}); });
+  drawSchedBar();
+  // v45: something shared into the app from WhatsApp etc. (Android share menu) – text into the box, files to the preview.
+  if (pendingShare && pendingShare.chatId === c.id) {
+    const sh = pendingShare; pendingShare = null;
+    if (sh.text) { tx.value = sh.text; tx.dispatchEvent(new Event("input")); }
+    if (sh.files.length) sendFiles(sh.files, !sh.files.every(f => /^image\//.test(f.type)));
+  }
+}
+// v45: "⏰ N waiting" under the messages – my scheduled messages in this chat, each with ✕ to cancel.
+function drawSchedBar() {
+  const el = document.getElementById("schb"); if (!el || view.name !== "chat") return;
+  const mine = scheduled.filter(x => x.chatId === view.id).sort((a, b) => S.tsMs(a.sendAt) - S.tsMs(b.sendAt));
+  el.hidden = !mine.length;
+  el.innerHTML = mine.map(x => `<div>⏰ <b>${esc(whenLabel(new Date(S.tsMs(x.sendAt))))}</b> · ${esc(x.text.slice(0, 60))} <button class="mini" data-xs="${x.id}">✕ Cancel</button></div>`).join("");
+  el.querySelectorAll("[data-xs]").forEach(b => b.onclick = async () => { try { await S.cancelScheduled(b.dataset.xs); toast("Cancelled – not sent"); } catch (e) { toast(friendly(e)); } });
+}
+// v45: Android share menu → sw.js keeps the shared text/files in cache "dreem-share" and opens ./?share=1.
+async function readShare() {
+  try {
+    const c = await caches.open("dreem-share"), m = await c.match("./_share/meta"); if (!m) return null;
+    const meta = await m.json(), files = [];
+    for (const i of meta.files || []) { const r = await c.match("./_share/" + i); if (r) { const b = await r.blob(); files.push(new File([b], decodeURIComponent(r.headers.get("x-name") || "file"), { type: b.type })); } }
+    await caches.delete("dreem-share");
+    return { text: [meta.title, meta.text, meta.url].filter(Boolean).join("\n"), files };
+  } catch (e) { return null; }
+}
+function drawShareTo() {
+  const sh = view.share; if (!sh) return go({ name: "home", tab: "chats" });
+  const chats = S.state.chats.filter(c => !c.archived).sort((a, b) => S.tsMs(b.lastAt) - S.tsMs(a.lastAt));
+  h(`<header><button id="bk">←</button><h1>Share to…</h1></header><main>
+    <div class="pad small">${sh.files.length ? sh.files.length + " file" + (sh.files.length > 1 ? "s" : "") : ""}${sh.files.length && sh.text ? " and " : ""}${sh.text ? "text: " + esc(sh.text.slice(0, 80)) : ""}</div>
+    <div class="pad" style="padding-top:0"><input id="shq" placeholder="Search chats" style="width:100%;padding:10px"></div><div id="shl"></div></main>`);
+  const list = q => { document.getElementById("shl").innerHTML = chats.filter(c => !q || S.chatTitle(c).toLowerCase().includes(q)).map(c => `<div class="check" data-sh="${c.id}" style="cursor:pointer"><b>${esc(S.chatTitle(c))}</b></div>`).join("") || `<div class="pad small">No chat found.</div>`;
+    document.querySelectorAll("[data-sh]").forEach(e => e.onclick = () => { pendingShare = { ...sh, chatId: e.dataset.sh }; go({ name: "chat", id: e.dataset.sh, tab: "chats" }); }); };
+  list(""); document.getElementById("shq").oninput = e => list(e.target.value.trim().toLowerCase());
+  document.getElementById("bk").onclick = () => go({ name: "home", tab: "chats" });
 }
 function drawChatHeader() {
   const c = S.state.chats.find(x => x.id === view.id), el = document.getElementById("ct");
@@ -863,7 +953,7 @@ function printTodos(list, title) {
   const nm = u => S.state.staff[u]?.name || "?", td = S.today();
   const by = {}; list.forEach(t => (by[t.assignee] ||= []).push(t));
   const groups = Object.keys(by).sort((a, b) => nm(a).localeCompare(nm(b)));
-  const rows = ts => ts.slice().sort((a, b) => String(a.due).localeCompare(String(b.due))).map(t => `<tr><td class="bx">☐</td><td>${esc(t.text)}${(t.involved || []).length ? `<div class="s">with ${esc(t.involved.map(nm).join(", "))}</div>` : ""}</td><td class="${t.due < td ? "late" : ""}">${esc(t.due || "")}${t.due < td ? " (late)" : ""}</td><td>${t.createdBy !== t.assignee ? esc(nm(t.createdBy)) : ""}</td></tr>`).join("");
+  const rows = ts => ts.slice().sort((a, b) => String(a.due || "9").localeCompare(String(b.due || "9"))).map(t => `<tr><td class="bx">☐</td><td>${esc(t.text)}${(t.involved || []).length ? `<div class="s">with ${esc(t.involved.map(nm).join(", "))}</div>` : ""}</td><td class="${t.due && t.due < td ? "late" : ""}">${esc(t.due || "")}${t.due && t.due < td ? " (late)" : ""}</td><td>${t.createdBy !== t.assignee ? esc(nm(t.createdBy)) : ""}</td></tr>`).join("");
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>
     body{font:13px Arial,sans-serif;margin:18px;color:#111} h1{font-size:18px;margin:0 0 2px} h2{font-size:15px;margin:16px 0 4px;color:#1f5130}
     .m{color:#666;font-size:12px;margin-bottom:8px} table{width:100%;border-collapse:collapse} th,td{border-bottom:1px solid #ccc;padding:6px 4px;text-align:left;vertical-align:top}
@@ -892,10 +982,10 @@ function drawCal(m) {
     : taskScope === "all" ? tasks : tasks.filter(t => t.assignee === taskScope);
   const open = mineTasks.filter(t => t.status === "open" && t.due);
   const evOn = d => events.filter(e => e.date === d).sort((a, b) => (a.start || "").localeCompare(b.start || ""));
-  const tdOn = d => open.filter(t => t.due === d || (d === td && t.due < td));
+  const tdOn = d => open.filter(t => t.due && (t.due === d || (d === td && t.due < td)));
   const who = u => (S.state.staff[u]?.name || "?").split(" ")[0];
   const evLine = e => `<div class="cev" data-ev="${e.id}"><span class="ct">${e.start ? esc(e.start) + (e.end ? "–" + esc(e.end) : "") : "all day"}</span> ${esc(e.title)}${e.people.length > 1 ? `<span class="small"> · ${esc(e.people.filter(u => u !== me.uid).map(who).join(", "))}</span>` : ""}</div>`;
-  const tdLine = t => `<div class="ctd ${t.due < td ? "late" : ""}"><input type="checkbox" data-tk="${t.id}" ${S.canTick(t) ? "" : "disabled"}> ${esc(t.text)}${t.assignee !== me.uid ? `<span class="small"> · ${esc(who(t.assignee))}</span>` : ""}${t.due < td ? '<span class="small"> · overdue</span>' : ""}</div>`;
+  const tdLine = t => `<div class="ctd ${t.due && t.due < td ? "late" : ""}"><input type="checkbox" data-tk="${t.id}" ${S.canTick(t) ? "" : "disabled"}> ${esc(t.text)}${t.assignee !== me.uid ? `<span class="small"> · ${esc(who(t.assignee))}</span>` : ""}${t.due && t.due < td ? '<span class="small"> · overdue</span>' : ""}</div>`;
   const dayName = d => new Date(d + "T12:00:00").toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
   let body = "", title = "";
   if (calMode === "week") {
@@ -935,7 +1025,7 @@ function drawCal(m) {
   m.querySelectorAll("[data-new]").forEach(b => b.onclick = () => push({ name: "event", tab: "todo", date: b.dataset.new }));
   m.querySelectorAll("[data-ev]").forEach(r => r.onclick = () => push({ name: "event", tab: "todo", id: r.dataset.ev }));
   m.querySelectorAll("[data-day]").forEach(c => c.onclick = () => { calDay = c.dataset.day; calMode = "week"; render(); });
-  m.querySelectorAll("[data-tk]").forEach(cb => cb.onchange = async () => { const t = tasks.find(x => x.id === cb.dataset.tk); try { await S.setTaskDone(t, cb.checked); } catch (e) { toast(friendly(e)); cb.checked = !cb.checked; } });
+  m.querySelectorAll("[data-tk]").forEach(cb => cb.onchange = async () => { const t = tasks.find(x => x.id === cb.dataset.tk), on = cb.checked; try { await S.setTaskDone(t, on); if (on) undoBar("Done ✓", () => S.setTaskDone(t, false)); } catch (e) { toast(friendly(e)); cb.checked = !cb.checked; } });
   document.getElementById("cl").onclick = async ev => {
     ev.target.disabled = true;
     try {
@@ -1002,7 +1092,7 @@ function drawPeopleCols(m) {
   wireCalToggle(m);
   m.querySelectorAll("[data-tk]").forEach(cb => cb.onchange = async () => {
     const t = tasks.find(x => x.id === cb.dataset.tk);
-    try { await S.setTaskDone(t, cb.checked); if (cb.checked) toast("Done ✓"); } catch (e) { toast(friendly(e)); cb.checked = !cb.checked; }
+    try { const on = cb.checked; await S.setTaskDone(t, on); if (on) undoBar("Done ✓ " + t.text.slice(0, 40), () => S.setTaskDone(t, false)); } catch (e) { toast(friendly(e)); cb.checked = !cb.checked; }
   });
 }
 function drawTodo(m) {
@@ -1027,7 +1117,7 @@ function drawTodo(m) {
   if (listSel === "none") scoped = scoped.filter(t => !t.listId);
   else if (listSel !== "all") scoped = scoped.filter(t => t.listId === listSel);
   const listName = id => lists.find(l => l.id === id)?.name || "";
-  const open = scoped.filter(t => t.status === "open").sort((a, b) => a.due.localeCompare(b.due));
+  const open = scoped.filter(t => t.status === "open").sort((a, b) => (a.due || "9").localeCompare(b.due || "9"));
   // Everyone's list: grouped by person, A–Z, each person's to-dos by due date.
   const nameOf = t => S.state.staff[t.assignee]?.name || "?";
   const openHtml = () => {
@@ -1038,9 +1128,9 @@ function drawTodo(m) {
   };
   const done = scoped.filter(t => t.status === "done").sort((a, b) => S.tsMs(b.doneAt) - S.tsMs(a.doneAt)).slice(0, 20);
   // v32: to-dos I'm involved in (someone else responsible) – shown under my own list.
-  const involvedIn = taskScope === "mine" && pfSel === "all" ? tasks.filter(t => t.status === "open" && t.assignee !== me.uid && (t.involved || []).includes(me.uid)).sort((a, b) => a.due.localeCompare(b.due)) : [];
+  const involvedIn = taskScope === "mine" && pfSel === "all" ? tasks.filter(t => t.status === "open" && t.assignee !== me.uid && (t.involved || []).includes(me.uid)).sort((a, b) => (a.due || "9").localeCompare(b.due || "9")) : [];
   const row = t => {
-    const late = t.status === "open" && t.due < td, who = S.state.staff[t.assignee]?.name || "", by = S.state.staff[t.createdBy]?.name || "";
+    const late = t.status === "open" && t.due && t.due < td, who = S.state.staff[t.assignee]?.name || "", by = S.state.staff[t.createdBy]?.name || "";
     const inv = (t.involved || []).map(u => u === me.uid ? "you" : (S.state.staff[u]?.name || "?").split(" ")[0]);
     return `<div class="check task ${late ? "late" : ""} ${t.status}"><input type="checkbox" data-tk="${t.id}" ${t.status === "done" ? "checked" : ""} ${S.canTick(t) ? "" : 'disabled title="Only the responsible person can tick this off"'}>
       <div style="flex:1"><div>${esc(t.text)}</div><div class="small">${t.listId && listSel === "all" ? `<span class="tag" style="margin:0 4px 0 0">${esc(listName(t.listId))}</span>` : ""}${t.due === td ? "Today" : late ? "Overdue · " + esc(t.due) : esc(t.due)}${t.assignee !== me.uid ? " · for " + esc(who) : ""}${t.createdBy !== me.uid ? " · from " + esc(by) : ""}${inv.length ? " · with " + esc(inv.join(", ")) : ""}${t.emailLink ? ` · <a href="${esc(t.emailLink)}" target="_blank" rel="noopener">📧 email</a>` : ""}${t.status === "open" && t.createdBy !== t.assignee ? (t.ackAt ? ' · <span class="seen">✓ seen</span>' : ' · <span class="unseen">not seen yet</span>') : ""}</div></div>
@@ -1094,7 +1184,7 @@ function drawTodo(m) {
   });
   m.querySelectorAll("[data-tk]").forEach(cb => cb.onchange = async () => {
     const t = tasks.find(x => x.id === cb.dataset.tk);
-    try { await S.setTaskDone(t, cb.checked); if (cb.checked) toast("Done ✓"); } catch (e) { toast(friendly(e)); cb.checked = !cb.checked; }
+    try { const on = cb.checked; await S.setTaskDone(t, on); if (on) undoBar("Done ✓ " + t.text.slice(0, 40), () => S.setTaskDone(t, false)); } catch (e) { toast(friendly(e)); cb.checked = !cb.checked; }
   });
 }
 // dreemFIRE orders to ship: a separate list (not counted with the to-dos). Ticking = packed; the order drops off
@@ -1136,7 +1226,7 @@ function drawNewTask() {
     <div id="rpo" hidden><div id="rpw"><label>Day</label><select id="rpd"></select></div><div id="rpm"><label>Month</label><select id="rpmo">${["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"].map((x, i) => `<option value="${i + 1}">${x}</option>`).join("")}</select></div>
       <label>Put it on the to-do list how many days before?</label><input id="rpl" type="number" min="0" max="60" value="3" style="width:100%;padding:10px;font:inherit;border:1px solid #ccc;border-radius:8px">
       <div class="small">It shows on the to-do list (and gets a push) that many days before, with the due date. The next one comes after that.</div></div>
-    <div id="tdw"><label>By when</label><input id="td" type="date" value="${esc(view.due || S.today())}" style="width:100%;padding:10px;font:inherit;border:1px solid #ccc;border-radius:8px"></div>
+    <div id="tdw"><label>By when</label><input id="td" type="date" value="${esc(view.due || "")}" style="width:100%;padding:10px;font:inherit;border:1px solid #ccc;border-radius:8px"></div>
     <button class="btn" id="go">Add to to-do list</button><div class="err" id="e"></div>
     ${chat ? `<div class="small" style="margin-top:10px">A note is posted in the chat, and a "finished" message when it is ticked off.</div>` : ""}</main>`);
   document.getElementById("bk").onclick = () => history.back();
@@ -1287,7 +1377,7 @@ function drawBuy(m) {
     const x = buys.find(y => y.id === (b.dataset.bb || b.dataset.bn)); if (!x) return;
     if (op === "no" && !confirm(`Take "${x.what}" off the list – not needed any more?`)) return;
     b.disabled = true;
-    try { await S.setBuyDone(x, op); toast(op === "bought" ? "Bought ✓ " + x.what : "Taken off the list"); } catch (e) { toast(friendly(e)); b.disabled = false; }
+    try { await S.setBuyDone(x, op); undoBar(op === "bought" ? "Bought ✓ " + x.what : "Taken off the list", () => S.setBuyOpen(x)); } catch (e) { toast(friendly(e)); b.disabled = false; }
   });
   act("[data-bb]", "bought"); act("[data-bn]", "no");
 }
@@ -1321,7 +1411,7 @@ function drawNewBuy() {
     try {
       const o = { what: val("bw"), qty: val("bq"), forr, urgent: document.getElementById("bu").checked, notes: document.getElementById("bn").value, buyer: document.getElementById("bb").value };
       if (item) { await S.updateBuy(item, { ...o, listId: manage ? listOf() : undefined }); toast("Saved"); }
-      else { await S.createBuy({ chat, msgId: view.msgId, ...o, listId: listOf() }); toast("Added to the buy list"); }
+      else { const bid = await S.createBuy({ chat, msgId: view.msgId, ...o, listId: listOf() }); if (chat) toast("Added to the buy list"); else undoBar("Added to the buy list", () => S.deleteBuy({ id: bid })); }
       history.back();
     } catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
   };
@@ -1546,6 +1636,7 @@ function drawMe() {
     ${S.isManager() ? `<button class="btn sec" id="voc">📖 Word list for the AI</button>` : ""}
     <button class="btn sec" id="nt">Turn on notifications</button>
     <button class="btn sec" id="snd">${soundsOn() ? "🔔 Sounds on – tap to turn off" : "🔕 Sounds off – tap to turn on"}</button>
+    <button class="btn sec" id="hwe">${holdWeekend() ? "⏰ Weekend messages wait for Monday 07:00 – tap to turn off" : "⏰ Weekend messages go straight away – tap to hold them for Monday 07:00"}</button>
     <button class="btn sec" id="rbk">${readBack() ? "🔊 Talk button reads back – tap to turn off" : "🔇 Talk button doesn't read back – tap to turn on"}</button>
     <button class="btn sec" id="sl">📍 Share my location now</button>
     <div class="small" style="margin:6px 0 10px">This is a work phone: while the app is open between 05:00 and 20:00 it shares its location with management, and managers can ask for it (see the Location Policy).</div>
@@ -1563,6 +1654,7 @@ function drawMe() {
     ev.target.textContent = on ? "🔔 Sounds on – tap to turn off" : "🔕 Sounds off – tap to turn on";
     if (on) sound("sent");
   };
+  document.getElementById("hwe").onclick = ev => { const on = !holdWeekend(); try { localStorage.setItem("dc-holdwe", on ? "on" : "off"); } catch (e) {} ev.target.textContent = on ? "⏰ Weekend messages wait for Monday 07:00 – tap to turn off" : "⏰ Weekend messages go straight away – tap to hold them for Monday 07:00"; };
   document.getElementById("rbk").onclick = ev => { const on = !readBack(); setReadBack(on); ev.target.textContent = on ? "🔊 Talk button reads back – tap to turn off" : "🔇 Talk button doesn't read back – tap to turn on"; };
   document.getElementById("sl").onclick = answerLocate;
   document.getElementById("up2").onclick = forceUpdate;
@@ -2333,7 +2425,7 @@ function drawPlanGrid(pb, f, r) {
   let html = `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px">
       <button class="mini" id="pwp" aria-label="Previous week">‹</button><b>${dayLabel(days[0])} – ${dayLabel(days[days.length - 1])}</b><button class="mini" id="pwn" aria-label="Next week">›</button>
       ${planWeek ? `<button class="mini" id="pw0">This week</button>` : ""}
-      <span class="small" style="margin-left:auto">${r.plan ? "Drag jobs and to-dos onto a team and day. Click a job to change it." : "You can see the plan; ask the owner for 'Plan / move' to change it."}</span></div>
+      <span class="small" style="margin-left:auto">${r.plan ? "Drag jobs and to-dos onto a team and day. Click an empty spot in a box to type jobs in. Click a job to change it." : "You can see the plan; ask the owner for 'Plan / move' to change it."}</span></div>
     ${bud && bud.tot ? `<div style="margin:0 12px 8px;padding:8px 12px;border-radius:10px;background:${bud.short > 0 ? "#fdf1e4" : "#eef6f0"};font-size:13px">
       <b>Labour budget</b> – rest of this week: about <b>${Math.round(bud.tot)}</b> man-hours of planned work, the teams can do <b>${Math.round(bud.cap)}</b>.
       ${bud.short > 0 ? `<b style="color:#8a4b0f">You need about ${bud.morePpl} more ${bud.morePpl === 1 ? "person" : "people"} every day</b> (or move ${Math.round(bud.short)} MH to next week).` : `About ${Math.round(-bud.short)} MH spare – room for jobs from the list.`}
@@ -2385,6 +2477,24 @@ function drawPlanGrid(pb, f, r) {
     };
     qa.onclick = add; q.onkeydown = e => { if (e.key === "Enter") add(); };
   }
+  // v45: click an empty part of a team/day cell (or "When there is time") and type jobs straight in – one per line.
+  if (r.add) pb.querySelectorAll(".pgdrop").forEach(cell => cell.addEventListener("click", e => {
+    if (e.target.closest(".pgc") || cell.querySelector("textarea") || cell.dataset.drop.startsWith("list")) return;
+    const [team, day] = cell.dataset.drop.split("|");
+    const ta = document.createElement("textarea"); ta.rows = 2; ta.placeholder = "Type jobs, one per line · Enter saves · Esc cancels";
+    ta.style.cssText = "width:100%;font:inherit;font-size:12px;padding:5px;border:1px solid #1f6b3f;border-radius:6px;box-sizing:border-box";
+    cell.appendChild(ta); ta.focus(); planDirty = true;
+    const done = () => { planDirty = false; ta.remove(); render(); };
+    const save = async () => {
+      const lines = ta.value.split(/\n/).map(s => s.trim()).filter(Boolean); if (!lines.length) return done();
+      ta.disabled = true;
+      try { for (const title of lines) await S.savePlanJob({ farmId: f.id, title, team, day: day === "any" ? "" : day, anytime: day === "any", len: 1, people: 0, source: "typed" }); toast(`Added ${lines.length} job${lines.length > 1 ? "s" : ""}`); }
+      catch (err) { toast(friendly(err)); }
+      done();
+    };
+    ta.addEventListener("keydown", ev => { if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); save(); } else if (ev.key === "Escape") done(); });
+    ta.addEventListener("blur", () => { if (!ta.disabled) (ta.value.trim() ? save() : done()); });
+  }));
   if (!r.plan) return;
   pb.querySelectorAll("[data-drag]").forEach(el => el.addEventListener("dragstart", e => { e.dataTransfer.setData("text/plain", el.dataset.drag); e.dataTransfer.effectAllowed = "move"; }));
   pb.querySelectorAll(".pgdrop").forEach(cell => {
