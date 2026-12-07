@@ -257,3 +257,16 @@ body.wide .fab { display:none; }
 
 /* v37 team report */
 .rpt{border-collapse:collapse;width:100%;font-size:13px;margin:4px 0 10px}.rpt th,.rpt td{border-bottom:1px solid #e3e3e3;padding:5px 6px;text-align:left;white-space:nowrap}.rpt th{background:#f3f5f4;font-weight:600;font-size:12px}#rpb h3{margin:16px 0 6px;font-size:15px}
+
+/* v41: 👥 Per person columns on the computer */
+.pcols { display:flex; gap:10px; overflow-x:auto; padding:8px 10px 16px; align-items:flex-start; }
+.pcol { flex:0 0 270px; background:#fff; border:1px solid var(--line); border-radius:10px; max-height:calc(100vh - 170px); display:flex; flex-direction:column; }
+.pc-h { padding:9px 10px; border-bottom:1px solid var(--line); background:#f6f7f6; border-radius:10px 10px 0 0; }
+.pc-h .lt { color:var(--red); font-weight:700; }
+.pc-l { overflow-y:auto; }
+.pc-r { display:flex; gap:8px; align-items:flex-start; padding:7px 10px; border-bottom:1px solid #f0f0f0; cursor:pointer; margin:0; color:inherit; font-size:14px; }
+.pc-r input { margin-top:2px; flex:none; }
+.pc-r > span { display:flex; flex-direction:column; min-width:0; }
+.pc-t { word-wrap:break-word; }
+.pc-r.late .small { color:var(--red); font-weight:600; }
+.pc-e { padding:10px; }
