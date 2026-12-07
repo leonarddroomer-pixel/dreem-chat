@@ -1,13 +1,28 @@
 // Service worker: keeps the app shell and Firebase SDK on the phone so the app opens instantly, even offline.
-const CACHE = "dreem-chat-v43";
+const CACHE = "dreem-chat-v45";
 const SDK = "https://www.gstatic.com/firebasejs/11.0.2/";
 const SHELL = ["./", "index.html", "app.css", "js/ui.js", "js/store.js", "js/config.js", "manifest.json", "icon.svg", "icon-192.png", "icon-512.png",
   SDK + "firebase-app.js", SDK + "firebase-auth.js", SDK + "firebase-firestore.js"];
 self.addEventListener("install", e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: "reload" })))).then(() => self.skipWaiting())));
 // cache:"reload" above bypasses the browser's HTTP cache, so a new version really gets the new files.
-self.addEventListener("activate", e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())));
+self.addEventListener("activate", e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE && k !== "dreem-share").map(k => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener("fetch", e => {
   const u = new URL(e.request.url);
+  // v45: Android share menu (manifest share_target) → keep the shared text/files, then open the app to pick a chat.
+  if (e.request.method === "POST" && u.origin === location.origin && u.pathname.endsWith("/share-target")) {
+    e.respondWith((async () => {
+      try {
+        const fd = await e.request.formData();
+        await caches.delete("dreem-share");
+        const c = await caches.open("dreem-share"), meta = { title: fd.get("title") || "", text: fd.get("text") || "", url: fd.get("url") || "", files: [] };
+        const files = fd.getAll("files").filter(f => f && typeof f !== "string");
+        for (const [i, f] of files.entries()) { await c.put("./_share/" + i, new Response(f, { headers: { "content-type": f.type || "application/octet-stream", "x-name": encodeURIComponent(f.name || "file") } })); meta.files.push(i); }
+        await c.put("./_share/meta", new Response(JSON.stringify(meta), { headers: { "content-type": "application/json" } }));
+      } catch (err) {}
+      return Response.redirect("./?share=1", 303);
+    })());
+    return;
+  }
   if (e.request.method !== "GET") return;
   const mine = u.origin === location.origin, sdk = u.href.startsWith(SDK);
   if (!mine && !sdk) return; // Firestore/Auth traffic goes straight to the network
