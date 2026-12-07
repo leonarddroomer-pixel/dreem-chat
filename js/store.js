@@ -412,15 +412,74 @@ export async function setTaskDone(task, done) {
 
 // ---------- buy list ----------
 // Anyone adds what must be bought; whoever buys it ticks it off ("Bought" or "Not needed").
-// Shows all open items plus what was done in the last 14 days. Moved here from the QC app on 01/12/2026.
-export function watchBuy(cb) {
-  let open = [], done = [];
-  const out = () => cb(open.concat(done.filter(x => x.status !== "open")));
-  const map = s => s.docs.map(d => ({ id: d.id, ...d.data(TS) }));
-  const u1 = onSnapshot(query(collection(db, "orgs", ORG_ID, "buy"), where("status", "==", "open")), s => { open = map(s); out(); });
-  const u2 = onSnapshot(query(collection(db, "orgs", ORG_ID, "buy"), where("doneAt", ">=", new Date(Date.now() - 14 * 864e5))), s => { done = map(s); out(); });
-  return () => { u1(); u2(); };
+// v41: several buy lists. meta/buyLists.lists = {id: {name, order, def}}; buyPerms/{uid}.lists = {id: level}.
+// Level 0 nothing, 1 See, 2 Add, 3 Buy (tick off), 4 Manage (edit, move, delete). A person with no cell gets
+// the list's "def" level; the owner always has 4. Rules check the same thing (not only hidden in the app).
+export const BUY_LEVELS = [[0, "–"], [1, "See"], [2, "Add"], [3, "Buy"], [4, "Manage"]];
+export const BUY_START = { farm: { name: "dreemFRUIT farm", order: 1, def: 3 }, packshed: { name: "Packshed", order: 2, def: 3 }, fire: { name: "dreemFIRE", order: 3, def: 3 }, home: { name: "Personal / house", order: 4, def: 0 } };
+export function buyLevel(listId, lists = state.buyLists, mine = state.buyMine) {
+  if (isOwner()) return 4;
+  if (mine && mine[listId] != null) return mine[listId];
+  return (lists?.[listId]?.def) || 0;
 }
+export function buyListArr(lists = state.buyLists) {
+  return Object.entries(lists || {}).map(([id, l]) => ({ id, ...l })).sort((a, b) => (a.order ?? 99) - (b.order ?? 99) || a.name.localeCompare(b.name));
+}
+// Shows each list the person may see: open items plus what was done in the last 14 days.
+export function watchBuy(cb) {
+  state.buyLists = state.buyLists || null; state.buyMine = state.buyMine || null;
+  const per = {}; // listId -> {open, done, u}
+  let gotLists = false, gotMine = false;
+  const map = s => s.docs.map(d => ({ id: d.id, ...d.data(TS) }));
+  const out = () => cb(Object.values(per).flatMap(p => p.open.concat(p.done.filter(x => x.status !== "open"))));
+  const sync = () => {
+    if (!gotLists || !gotMine) return;
+    const want = buyListArr().filter(l => buyLevel(l.id) >= 1).map(l => l.id);
+    for (const id of Object.keys(per)) if (!want.includes(id)) { per[id].u(); delete per[id]; }
+    for (const id of want) if (!per[id]) {
+      const p = per[id] = { open: [], done: [] };
+      const base = collection(db, "orgs", ORG_ID, "buy");
+      const u1 = onSnapshot(query(base, where("listId", "==", id), where("status", "==", "open")), s => { p.open = map(s); out(); }, e => console.warn("buy open", id, e));
+      const u2 = onSnapshot(query(base, where("listId", "==", id), where("doneAt", ">=", new Date(Date.now() - 14 * 864e5))), s => { p.done = map(s); out(); }, e => console.warn("buy done", id, e));
+      p.u = () => { u1(); u2(); };
+    }
+    out();
+  };
+  const uL = onSnapshot(doc(db, "orgs", ORG_ID, "meta", "buyLists"), s => { state.buyLists = s.exists() ? (s.data().lists || {}) : {}; gotLists = true; sync(); }, () => { state.buyLists = {}; gotLists = true; sync(); });
+  const uM = onSnapshot(doc(db, "orgs", ORG_ID, "buyPerms", state.user.uid), s => { state.buyMine = s.exists() ? (s.data().lists || {}) : {}; gotMine = true; sync(); }, () => { state.buyMine = {}; gotMine = true; sync(); });
+  return () => { uL(); uM(); Object.values(per).forEach(p => p.u()); };
+}
+// Owner: the lists and everyone's levels.
+export function watchBuyPerms(cb) {
+  return onSnapshot(collection(db, "orgs", ORG_ID, "buyPerms"), s => cb(Object.fromEntries(s.docs.map(d => [d.id, d.data().lists || {}]))), () => cb({}));
+}
+export function saveBuyLists(lists) { return setDoc(doc(db, "orgs", ORG_ID, "meta", "buyLists"), { lists, updatedAt: serverTimestamp(), updatedBy: state.user.uid }); }
+export function saveBuyPerms(uid, lists) { return setDoc(doc(db, "orgs", ORG_ID, "buyPerms", uid), { lists, updatedAt: serverTimestamp(), updatedBy: state.user.uid }); }
+// Owner, once: create the first lists and put every older item (no listId) on the farm list.
+export async function buyStart() {
+  const ref = doc(db, "orgs", ORG_ID, "meta", "buyLists");
+  const cur = await getDoc(ref);
+  if (!cur.exists()) await saveBuyLists(BUY_START);
+  const s = await getDocs(collection(db, "orgs", ORG_ID, "buy"));
+  const old = s.docs.filter(d => !d.data().listId);
+  for (let i = 0; i < old.length; i += 400) {
+    const b = writeBatch(db); old.slice(i, i + 400).forEach(d => b.update(d.ref, { listId: "farm" })); await b.commit();
+  }
+  return { made: !cur.exists(), moved: old.length };
+}
+// Manage level: change an item (what, qty, notes, urgent, list) or delete it.
+export function updateBuy(item, ch) {
+  const o = {};
+  if (ch.what != null) { const w = String(ch.what).trim(); if (!w) throw new Error("Write what must be bought."); o.what = w.slice(0, 200); }
+  if (ch.qty != null) o.qty = String(ch.qty).trim().slice(0, 60);
+  if (ch.notes != null) o.notes = String(ch.notes).trim().slice(0, 500);
+  if (ch.forr != null) o.forr = ch.forr;
+  if (ch.urgent != null) o.urgent = !!ch.urgent;
+  if (ch.buyer !== undefined) o.buyer = ch.buyer || null;
+  if (ch.listId) o.listId = ch.listId;
+  return updateDoc(doc(db, "orgs", ORG_ID, "buy", item.id), o);
+}
+export function deleteBuy(item) { return deleteDoc(doc(db, "orgs", ORG_ID, "buy", item.id)); }
 // ---------- dreemFIRE orders to ship (v23) ----------
 // ship/{key}: one row per order in "1. Ship today" of the dreemFIRE orders sheet (copied by the server every 15 min
 // after the 07:00 Qoblex refresh). status open → packed (ticked here or on the hub) → gone (no longer on the sheet,
@@ -441,14 +500,16 @@ export function setShipPacked(item, packed) {
     ? { status: "packed", packedAt: serverTimestamp(), packedBy: state.user.uid, packedName: state.me?.name || "" }
     : { status: "open", packedAt: null, packedBy: null, packedName: null });
 }
-export async function createBuy({ chat, msgId, what, qty, forr, urgent, notes, buyer }) {
+export async function createBuy({ chat, msgId, what, qty, forr, urgent, notes, buyer, listId }) {
   const uid = state.user.uid;
+  listId = listId || buyListArr().find(l => buyLevel(l.id) >= 2)?.id;
+  if (!listId) throw new Error("You may not add to any buy list – ask Leonard.");
   what = String(what || "").trim(); if (!what) throw new Error("Write what must be bought.");
   qty = String(qty || "").trim();
   const b = writeBatch(db), ref = doc(collection(db, "orgs", ORG_ID, "buy"));
   b.set(ref, {
     what: what.slice(0, 200), qty: qty.slice(0, 60), forr: forr || "", urgent: !!urgent, notes: String(notes || "").trim().slice(0, 500),
-    by: uid, byName: state.me.name, buyer: buyer || null, status: "open", chatId: chat?.id || null, msgId: msgId || null,
+    by: uid, byName: state.me.name, buyer: buyer || null, status: "open", listId, chatId: chat?.id || null, msgId: msgId || null,
     companyId: chat?.companyId || state.me.companyIds?.[0] || null, siteId: null, createdAt: serverTimestamp(), doneAt: null, doneBy: null
   });
   let mref = null;
