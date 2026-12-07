@@ -270,3 +270,13 @@ body.wide .fab { display:none; }
 .pc-t { word-wrap:break-word; }
 .pc-r.late .small { color:var(--red); font-weight:600; }
 .pc-e { padding:10px; }
+
+/* v45: undo bar, scheduled messages, send-later picker */
+#undo { position:fixed; left:50%; bottom:90px; transform:translateX(-50%); background:#222; color:#fff; padding:8px 8px 8px 16px; border-radius:22px; font-size:14px; z-index:10; display:flex; gap:12px; align-items:center; max-width:92%; box-shadow:0 2px 10px rgba(0,0,0,.25); }
+#undo[hidden] { display:none !important; }
+#undo button { background:#8fd19e; color:#10391f; border:0; border-radius:16px; padding:6px 14px; font-weight:700; font:inherit; cursor:pointer; }
+.schbar { background:#fff8e1; border-top:1px solid #f0d98a; padding:6px 12px; font-size:13px; }
+.schbar div { padding:2px 0; }
+.slov { position:fixed; inset:0; background:rgba(0,0,0,.35); z-index:20; display:flex; align-items:flex-end; justify-content:center; }
+.slbox { background:#fff; width:100%; max-width:420px; border-radius:16px 16px 0 0; padding:14px; display:flex; flex-direction:column; gap:8px; }
+@media (min-width:900px) { .slov { align-items:center; } .slbox { border-radius:16px; } }
