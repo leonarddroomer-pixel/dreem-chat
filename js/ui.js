@@ -2475,6 +2475,7 @@ function drawPlanGrid(pb, f, r) {
   let html = `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px">
       <button class="mini" id="pwp" aria-label="Previous week">‹</button><b>${dayLabel(days[0])} – ${dayLabel(days[days.length - 1])}</b><button class="mini" id="pwn" aria-label="Next week">›</button>
       ${planWeek ? `<button class="mini" id="pw0">This week</button>` : ""}
+      <button class="mini" id="pwpr" title="Print this week's plan">🖨 Print week</button>
       <span class="small" style="margin-left:auto">${r.plan ? "Drag jobs and to-dos onto a team and day. Click an empty spot in a box to type jobs in. Click a job to change it." : "You can see the plan; ask the owner for 'Plan / move' to change it."}</span></div>
     ${bud && bud.tot ? `<div style="margin:0 12px 8px;padding:8px 12px;border-radius:10px;background:${bud.short > 0 ? "#fdf1e4" : "#eef6f0"};font-size:13px">
       <b>Labour budget</b> – rest of this week: about <b>${Math.round(bud.tot)}</b> man-hours of planned work, the teams can do <b>${Math.round(bud.cap)}</b>.
@@ -2491,7 +2492,7 @@ function drawPlanGrid(pb, f, r) {
         <div style="background:#fff;border:1px solid #e1e7e2;border-radius:12px;padding:10px">
           <div style="display:flex;align-items:center;gap:6px"><b>To-do list</b><select id="pgtf" style="margin-left:auto;font-size:12px;padding:4px">${pfs.map(([k, l]) => `<option value="${k}" ${planTodoPf === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
           <div class="small" style="margin:4px 0 6px">Drag one onto a day – it gets that date and stays one to-do.</div>
-          <div style="max-height:320px;overflow:auto">${todos.map(t => `<div ${r.plan ? `draggable="true" data-drag="todo:${t.id}"` : ""} style="border:1px solid #e1e7e2;border-radius:8px;padding:5px 7px;margin-bottom:5px;font-size:12px;cursor:grab"><b>${esc(t.text)}</b><div style="color:${t.due && t.due < today ? "#b4540a" : "#4a5a50"}">${esc(nameOf(t.assignee) || "")}${t.due ? " · " + esc(t.due) : ""}</div></div>`).join("") || `<div class="small">No open to-dos here.</div>`}</div>
+          <div style="max-height:320px;overflow:auto">${todos.map(t => `<div ${r.plan ? `draggable="true" data-drag="todo:${t.id}"` : ""} style="display:flex;gap:6px;align-items:flex-start;border:1px solid #e1e7e2;border-radius:8px;padding:5px 7px;margin-bottom:5px;font-size:12px;cursor:grab"><input type="checkbox" data-ptk="${t.id}" ${S.canTick(t) ? `title="Tick off – done"` : `disabled title="Only the responsible person or who gave it can tick it off"`} style="margin:2px 0 0;flex:0 0 auto;cursor:pointer"><div style="min-width:0"><b>${esc(t.text)}</b><div style="color:${t.due && t.due < today ? "#b4540a" : "#4a5a50"}">${esc(nameOf(t.assignee) || "")}${t.due ? " · " + esc(t.due) : ""}</div></div></div>`).join("") || `<div class="small">No open to-dos here.</div>`}</div>
         </div>
       </aside>
       <section style="flex:1 1 auto;min-width:0;overflow-x:auto">
@@ -2514,6 +2515,37 @@ function drawPlanGrid(pb, f, r) {
   document.getElementById("pwn").onclick = () => { planWeek++; render(); };
   const w0 = document.getElementById("pw0"); if (w0) w0.onclick = () => { planWeek = 0; render(); };
   document.getElementById("pgtf").onchange = e => { planTodoPf = e.target.value; render(); };
+  // v47: tick a to-do off straight from the planner's to-do list (Undo for ~4 s).
+  pb.querySelectorAll("[data-ptk]").forEach(cb => {
+    cb.addEventListener("mousedown", e => e.stopPropagation());
+    cb.onchange = async () => {
+      const t = tasks.find(x => x.id === cb.dataset.ptk); if (!t) return;
+      try { await S.setTaskDone(t, true); undoBar("Done ✓ " + t.text.slice(0, 40), () => S.setTaskDone(t, false)); }
+      catch (e) { toast(friendly(e)); cb.checked = false; }
+    };
+  });
+  // v47: print the week plan (teams × days + "When there is time"), landscape, in its own window.
+  document.getElementById("pwpr").onclick = () => {
+    const cell = js => js.map(j => {
+      const ty = typeOf(j.type), where = j.allBlocks ? "All blocks" : (j.blocks || []).join(", ");
+      const bits = [ty?.label, where && where !== j.title ? where : "", j.people ? j.people + " ppl" : "", (j.len || 1) > 1 ? j.len + " days" : ""].filter(Boolean).map(esc).join(" · ");
+      return `<div class="j${j.status === "done" ? " d" : ""}"><span class="bx">${j.status === "done" ? "✓" : ""}</span><b>${esc(j.title)}</b>${bits ? `<div class="s">${bits}</div>` : ""}</div>`;
+    }).join("");
+    let rowsHtml = "";
+    for (const t of rows) {
+      const tds = days.map(d => `<td>${cell(pjobs.filter(j => j.team === t.id && !j.anytime && S.planDays(j, f).includes(d)))}</td>`).join("");
+      const any = open.filter(j => j.anytime && j.team === t.id);
+      if (!t.id && !pjobs.some(j => !j.team && (j.anytime || days.some(d => S.planDays(j, f).includes(d))))) continue;
+      rowsHtml += `<tr><th>${esc(t.name)}${t.id ? `<div class="s">${t.people || 0} people</div>` : ""}</th>${tds}<td>${cell(any)}</td></tr>`;
+    }
+    const w = window.open("", "_blank"); if (!w) return toast("Allow pop-ups to print");
+    w.document.write(`<!doctype html><title>Week plan ${days[0]}</title><style>@page{size:A4 landscape;margin:10mm}body{font:11px system-ui;margin:0}h2{margin:0 0 6px;font-size:16px}table{border-collapse:collapse;width:100%;table-layout:fixed}td,th{border:1px solid #999;padding:3px;vertical-align:top;text-align:left}thead th{background:#eee}tbody th{width:90px}.j{margin-bottom:4px;padding-bottom:3px;border-bottom:1px dotted #ccc}.j:last-child{border-bottom:0}.d{color:#777}.bx{display:inline-block;width:10px;height:10px;border:1px solid #333;margin-right:4px;font-size:9px;line-height:10px;text-align:center}.s{font-size:10px;color:#555}.foot{margin-top:8px;font-size:10px;color:#555}</style>
+      <h2>${esc(f.name)} – week plan ${dayLabel(days[0])} – ${dayLabel(days[days.length - 1])}</h2>
+      <table><thead><tr><th style="width:90px">Team</th>${days.map(d => `<th>${dayLabel(d)}</th>`).join("")}<th>When there is time</th></tr></thead><tbody>${rowsHtml}</tbody></table>
+      ${waiting.length ? `<p><b>Job list – not on a day yet:</b> ${waiting.map(j => esc(j.title)).join(" · ")}</p>` : ""}
+      <div class="foot">Checked by: ______________________ &nbsp; Printed ${new Date().toLocaleString("en-ZA")}</div>`);
+    w.document.close(); w.focus(); w.print();
+  };
   pb.querySelectorAll("[data-pj]").forEach(e => e.onclick = () => r.plan && push({ name: "planJob", tab: "plan", jobId: e.dataset.pj }));
   const qa = document.getElementById("pgqa");
   if (qa) {
