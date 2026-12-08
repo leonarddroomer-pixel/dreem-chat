@@ -902,6 +902,8 @@ export async function savePlanJob(j) {
   return ref.id;
 }
 export const deletePlanJob = id => deleteDoc(pdoc("planJobs", id));
+// v47: which tractor / machine (from the team's machines list) does the job.
+export const setPlanJobMachine = (j, machine) => updateDoc(pdoc("planJobs", j.id), { machine: String(machine || "").slice(0, 30), updatedAt: serverTimestamp() });
 export const setPlanProgress = (j, p) => updateDoc(pdoc("planJobs", j.id), {
   progress: p, status: p >= 4 ? "done" : "open", doneAt: p >= 4 ? serverTimestamp() : null, doneBy: p >= 4 ? state.user.uid : null,
   progressAt: serverTimestamp(), progressBy: state.user.uid });
