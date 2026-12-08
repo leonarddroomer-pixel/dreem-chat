@@ -1,5 +1,6 @@
 // Screens for dreem Chat. Logic lives in store.js; this file only draws and handles taps.
 import * as S from "./store.js";
+import { irrStart, irrStop, irrOn, drawIrr, irrBanner, irrChatId } from "./irr.js";
 
 const $app = document.getElementById("app");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -75,10 +76,13 @@ async function boot() {
     if (unsubEmail) { unsubEmail(); unsubEmail = null; emailSugs = []; }
     if (unsubEv) { unsubEv(); unsubEv = null; events = []; }
     if (unsubPlan) { unsubPlan(); unsubPlan = null; plan = { farms: [], teams: [], types: [], perms: {} }; }
+    irrStop();
     if (unsubPJ) { unsubPJ(); unsubPJ = null; pjFarm = null; pjobs = []; pBlkFarm = null; pBlocks = []; }
     if (me && !me.error) {
       unsubEmail = S.watchEmailSug(l => { emailSugs = l; if (view.name === "home" && view.tab === "todo") render(); });
       unsubPlan = S.watchPlanSetup(x => { const was = S.planOn(plan); plan = x; if (view.name === "home" && (view.tab === "plan" || was !== S.planOn(plan))) render(); else if (view.name.startsWith("plan") && !planDirty) render(); });
+      // v49: irrigation module (setup + this week's runs).
+      irrStart(what => { if (view.name === "home" && (view.tab === "irr" || what === "setup")) render(); else if (view.name === "chat" && view.id === irrChatId()) drawIrrBanner(); drawSide(); });
       unsubEv = S.watchEvents(l => { events = l; if (view.name === "home" && view.tab === "todo" && todoView === "cal") render(); });
       unsubShip = S.watchShip(l => { ships = l; if (view.name === "home" && view.tab === "todo") render(); });
       unsubTasks = S.watchTasks(list => { tasks = list; if (view.name === "home") render(); else if (view.name === "chat") drawMessages(lastList); });
@@ -187,6 +191,7 @@ function tabsBar(tab) {
   const toBuy = buys.filter(x => x.status === "open").length;
   const tabs = [["chats", "Chats"], ["todo", "To-do" + (myOpen ? ` (${myOpen})` : "")], ["buy", "Buy" + (toBuy ? ` (${toBuy})` : "")], ["notes", "Notes"], ["people", "People"]]; // Admin is under ☰
   if (S.planOn(plan)) tabs.splice(4, 0, ["plan", "Planner"]);
+  if (irrOn()) tabs.splice(tabs.length - 1, 0, ["irr", "💧"]);
   return `<div class="tabs">${tabs.map(([k, l]) => `<button data-t="${k}" class="${k === tab ? "on" : ""}">${l}${k === "chats" && unread ? ` (${unread})` : ""}</button>`).join("")}</div>`;
 }
 function wireTabs() { document.querySelectorAll("[data-t]").forEach(b => b.onclick = () => go({ name: "home", tab: b.dataset.t })); }
@@ -194,7 +199,7 @@ function drawHome() {
   const tab = view.tab || "chats", me = S.state.me;
   const unread = S.state.chats.filter(S.isUnread).length;
   document.title = unread ? `(${unread}) dreem Chat` : "dreem Chat";
-  const wideTitle = { chats: "dreem Chat", todo: "To-do", buy: "Buy list", notes: "Notes", people: "People", admin: "Admin", plan: "Planner" }[tab];
+  const wideTitle = { chats: "dreem Chat", todo: "To-do", buy: "Buy list", notes: "Notes", people: "People", admin: "Admin", plan: "Planner", irr: "Irrigation" }[tab];
   h(`<header><h1>${wide() ? wideTitle : "dreem Chat"}</h1><button id="upd" title="Update the app">⟳</button><button id="meBtn" title="Me">☰</button></header>
     ${tabsBar(tab)}
     ${offlineBar()}<main id="m"></main>
@@ -219,6 +224,9 @@ function drawHome() {
     drawNotes(m);
   } else if (tab === "plan") {
     drawPlan(m);
+  } else if (tab === "irr") {
+    if (!irrOn()) { m.innerHTML = `<div class="pad small">Irrigation is not shared with you.</div>`; return; }
+    drawIrr(m, { toast, render, wide: wide() });
   } else if (tab === "people") {
     const people = Object.values(S.state.staff).filter(p => p.active && p.uid !== me.uid).sort((a, b) => a.name.localeCompare(b.name));
     m.innerHTML = (S.canCreateGroups() ? `<div class="pad" style="padding-bottom:0"><button class="btn sec" id="ng">👥 New group</button></div>` : "") + (S.isManager() ? `<div class="pad"><button class="btn" id="wm">📍 Where's everyone</button></div>` : "") + people.map(p => `<div class="row" data-u="${p.uid}"><div class="av">${esc(initials(p.name))}</div><div class="t"><div class="n">${esc(p.name)}</div><div class="s">${esc((p.companyIds || []).join(", "))}</div></div></div>`).join("") || `<div class="pad small">No other people yet.</div>`;
@@ -294,6 +302,7 @@ function drawSide() {
   const unread = S.state.chats.filter(S.isUnread).length, toBuy = buys.filter(x => x.status === "open").length;
   const items = [["chats", "💬", "Chats", unread], ["todo", "✅", "To-do", myOpen], ["buy", "🛒", "Buy", toBuy], ["notes", "📝", "Notes", 0], ["people", "👥", "People", 0]];
   if (S.planOn(plan)) items.splice(4, 0, ["plan", "📅", "Planner", 0]);
+  if (irrOn()) items.splice(items.length - 1, 0, ["irr", "💧", "Irrigation", 0]);
   side.querySelector("#rail").innerHTML = `<div class="logo" title="dreem Chat">d</div>` + items.map(([k, i, l, n]) =>
     `<button data-st="${k}" class="${k === tab ? "on" : ""}" title="${l}"><span class="ri">${i}</span><span class="rl">${l}</span>${n ? `<span class="rb">${n > 99 ? "99+" : n}</span>` : ""}</button>`).join("")
     + `<button data-sx="talk" class="rtalk" title="Talk: send a message or add a to-do by voice"><span class="ri">${PTT_ICON}</span><span class="rl">Talk</span></button>`
@@ -313,11 +322,18 @@ function drawSideList() {
 
 // ---------- a chat ----------
 let cursor = null, older = [];
+// v49: a "💧 Today's irrigation" bar at the top of the irrigation group; tap it to open the Irrigation tab.
+function drawIrrBanner() {
+  const el = document.getElementById("irrB"); if (!el || view.name !== "chat") return;
+  el.innerHTML = irrBanner(view.id);
+  const b = el.querySelector("#irrBan"); if (b) b.onclick = () => go({ name: "home", tab: "irr" });
+}
 function drawChat() {
   const c = S.state.chats.find(x => x.id === view.id);
   if (!c) { h(`<header><button id="bk">←</button><h1>Loading…</h1></header><main></main>`); document.getElementById("bk").onclick = () => history.back(); return; }
   h(`<header><button id="bk">←</button><h1 id="ct"></h1>${c.type === "group" ? '<button id="inf" title="Group info">ⓘ</button>' : ""}</header>
     ${tabsBar("chats")}
+    <div id="irrB">${irrBanner(c.id)}</div>
     ${offlineBar()}<div class="msgs" id="ms"></div>
     <div class="attach" id="att" hidden><button data-pick="fcam">📷 Take photo</button><button data-pick="fimg">🖼️ Photo from phone</button><button data-pick="fdoc">📄 Document</button></div>
     <div class="upbar" id="upb" hidden><div id="upf"></div></div>
@@ -329,6 +345,7 @@ function drawChat() {
     <div class="compose rec" id="rec" hidden><button id="rx" class="x" title="Cancel">✕</button><div class="rt"><span class="rdot"></span><span id="rtm">0:00</span><span class="small">Recording – tap ➤ to send</span></div><button id="rs" title="Send voice note">${ICON_SEND}</button></div>`);
   drawChatHeader();
   wireTabs();
+  drawIrrBanner();
   document.getElementById("bk").onclick = () => history.back();
   if (wide()) { document.getElementById("bk").hidden = true; setTimeout(() => document.getElementById("tx")?.focus(), 0); }
   // Photos and files: 📎 → camera / gallery / document. Text in the message box is sent as the caption.
