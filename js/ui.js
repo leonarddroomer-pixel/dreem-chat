@@ -2273,7 +2273,7 @@ function drawPlanTeams() {
   const can = S.isManager();
   const teams = plan.teams.filter(t => t.farmId === f.id).sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
   const secs = f.sections || [];
-  const row = (t, i) => `<div class="prow" data-id="${esc(t.id)}" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 0;border-bottom:1px solid #eee">
+  const row = (t, i) => `<div class="prow" data-id="${esc(t.id)}" ${can ? `draggable="true"` : ""} style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 0;border-bottom:1px solid #eee">${can ? `<span title="Drag up or down" style="cursor:grab;color:#9aa69e;font-size:18px">⠿</span>` : ""}
       <input data-k="name" value="${esc(t.name)}" style="flex:2 1 150px" ${can ? "" : "disabled"} aria-label="Team name">
       <label class="small" style="display:flex;align-items:center;gap:4px">People <input data-k="people" type="number" min="0" max="500" value="${t.people || 0}" style="width:64px" ${can ? "" : "disabled"}></label>
       <input data-k="machines" value="${esc((t.machines || []).join(", "))}" placeholder="Tractors / machines (optional), e.g. Tractor 1, Tractor 2" style="flex:3 1 220px" ${can ? "" : "disabled"} aria-label="Tractors or machines of this team">
@@ -2290,6 +2290,11 @@ function drawPlanTeams() {
   const move = (i, d) => { const rows = [...list.children]; const j = i + d; if (j < 0 || j >= rows.length) return; if (d < 0) list.insertBefore(rows[i], rows[j]); else list.insertBefore(rows[j], rows[i]); planDirty = true; rewire(); };
   const rewire = () => { [...list.children].forEach((r, i) => { const u = r.querySelector("[data-up]"), dn = r.querySelector("[data-dn]"); if (u) u.onclick = () => move(i, -1); if (dn) dn.onclick = () => move(i, 1); }); };
   rewire();
+  // v47c: drag rows up and down (Save keeps the new order).
+  let drow = null;
+  list.addEventListener("dragstart", e => { drow = e.target.closest(".prow"); if (!drow || e.target.matches("input,select")) { drow = null; return; } e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", "row"); drow.style.opacity = ".5"; });
+  list.addEventListener("dragover", e => { if (!drow) return; e.preventDefault(); const over = e.target.closest(".prow"); if (!over || over === drow) return; const r = over.getBoundingClientRect(); list.insertBefore(drow, e.clientY < r.top + r.height / 2 ? over : over.nextSibling); });
+  list.addEventListener("dragend", () => { if (drow) { drow.style.opacity = ""; planDirty = true; rewire(); } drow = null; });
   document.getElementById("ta").onclick = () => { list.insertAdjacentHTML("beforeend", row({ id: "t" + Date.now().toString(36), name: "", people: 0, section: secs[0]?.id, active: true }, list.children.length)); dirtyOn(list.lastElementChild); rewire(); list.lastElementChild.querySelector("[data-k=name]").focus(); };
   document.getElementById("ts").onclick = async ev => {
     ev.target.disabled = true;
@@ -2508,7 +2513,7 @@ function drawPlanGrid(pb, f, r) {
   for (const t of rows) {
     const byDay = Object.fromEntries(days.map(d => [d, pjobs.filter(j => j.team === t.id && !j.anytime && S.planDays(j, f).includes(d)).sort(ord)]));
     const n = Math.min(12, Math.max(1, ...days.map(d => byDay[d].length) ) + (r.add || r.plan ? 1 : 0)), mach = t.machines || [];
-    html += `<div style="grid-row:span ${n};padding:6px 4px;font-size:13px;border-top:2px solid #dfe6e0"><b>${esc(t.name)}</b>${t.id ? `<div class="small">${t.people || 0} people</div>` : ""}${mach.length ? `<div class="small">🚜 ${mach.map(esc).join(", ")}</div>` : ""}</div>`;
+    html += `<div ${t.id && S.isManager() ? `class="pgteam" draggable="true" data-tdrag="${esc(t.id)}" title="Drag up or down to change the order" ` : ""}style="grid-row:span ${n};padding:6px 4px;font-size:13px;border-top:2px solid #dfe6e0;${t.id && S.isManager() ? "cursor:grab" : ""}"><b>${t.id && S.isManager() ? `<span style="color:#9aa69e">⠿</span> ` : ""}${esc(t.name)}</b>${t.id ? `<div class="small">${t.people || 0} people</div>` : ""}${mach.length ? `<div class="small">🚜 ${mach.map(esc).join(", ")}</div>` : ""}</div>`;
     const over = Object.fromEntries(days.map(d => { const load = t.id ? teamLoad(f, t.id, d) : 0; return [d, t.id && load > (+t.people || 0) ? load : 0]; }));
     for (let i = 0; i < n; i++) {
       for (const d of days) {
@@ -2527,6 +2532,22 @@ function drawPlanGrid(pb, f, r) {
   document.getElementById("pwn").onclick = () => { planWeek++; render(); };
   const w0 = document.getElementById("pw0"); if (w0) w0.onclick = () => { planWeek = 0; render(); };
   document.getElementById("pgtf").onchange = e => { planTodoPf = e.target.value; render(); };
+  // v47c: drag a team name up or down to change the order of the rows (managers; saved as planTeams.order).
+  let tdrag = "";
+  pb.querySelectorAll("[data-tdrag]").forEach(el => {
+    el.addEventListener("dragstart", e => { tdrag = el.dataset.tdrag; e.dataTransfer.setData("text/plain", "team:" + tdrag); e.dataTransfer.effectAllowed = "move"; e.stopPropagation(); });
+    el.addEventListener("dragover", e => { if (!tdrag) return; e.preventDefault(); el.style.boxShadow = "inset 0 3px 0 #1f6b3f"; });
+    el.addEventListener("dragleave", () => { el.style.boxShadow = ""; });
+    el.addEventListener("drop", async e => {
+      if (!tdrag) return; e.preventDefault(); e.stopPropagation(); el.style.boxShadow = "";
+      const from = tdrag, to = el.dataset.tdrag; tdrag = ""; if (from === to) return;
+      const list = plan.teams.filter(x => x.farmId === f.id).sort((a, b) => (a.order ?? 99) - (b.order ?? 99)).map(x => x.id);
+      list.splice(list.indexOf(from), 1); list.splice(list.indexOf(to), 0, from);
+      try { for (let i = 0; i < list.length; i++) { const tm = plan.teams.find(x => x.farmId === f.id && x.id === list[i]); if (tm && tm.order !== i) await S.saveTeam(f.id, { id: tm.id, order: i }); } toast("Order saved"); }
+      catch (err) { toast(friendly(err)); }
+    });
+    el.addEventListener("dragend", () => { tdrag = ""; });
+  });
   // v47: pick the tractor / machine for a job.
   pb.querySelectorAll("[data-pm]").forEach(sel => {
     sel.addEventListener("click", e => e.stopPropagation()); sel.addEventListener("mousedown", e => e.stopPropagation());
