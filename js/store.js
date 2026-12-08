@@ -375,7 +375,11 @@ export async function createList(name, companyId) {
 export const setTaskList = (task, listId) => updateDoc(doc(db, "orgs", ORG_ID, "tasks", task.id), { listId: listId || null });
 // v32: one responsible person (assignee) per to-do, plus optional "involved" people who see it, get told and can reply,
 // but only the responsible person, the person who made it, or the owner can tick it off.
-export const canTick = t => !!(t && state.user && (isOwner() || t.assignee === state.user.uid || t.createdBy === state.user.uid));
+export const canTick = t => !!(t && state.user && (isOwner() || t.assignee === state.user.uid || t.createdBy === state.user.uid || (isFamily() && (t.people || []).includes(state.user.uid))));
+// v48: family / outside people (staff.kind "family"): only their own to-dos, lists the owner shares, buy lists he gives
+// them and chats. To-dos they give to staff wait for the owner's OK (task.approval).
+export const isFamily = () => state.me?.kind === "family";
+export const ownerUid = () => Object.values(state.staff).find(p => p?.role === "owner")?.uid || "";
 export async function setInvolved(t, involved) {
   if (!canTick(t)) throw new Error("Only the responsible person or the person who made it can change this.");
   const inv = [...new Set(involved)].filter(u => u && u !== t.assignee);
@@ -384,16 +388,25 @@ export async function setInvolved(t, involved) {
   if (added.length) callApi("taskPush", { taskId: t.id, only: added }).catch(() => {});
 }
 export async function createTask({ chat, msgId, text, assignee, due, listId, portfolio, involved, email }) {
-  const uid = state.user.uid;
+  const uid = state.user.uid, fam = isFamily(), own = ownerUid();
   text = text.trim(); if (!text) throw new Error("Write what needs to be done.");
+  // v48: a to-do from a family / outside person for a staff member goes to the owner first for his OK.
+  let approval = null;
+  if (fam && assignee !== uid && assignee !== own) {
+    if (!state.me.giveTodos) throw new Error("You can give to-dos to yourself or " + (state.staff[own]?.name || "the owner") + ".");
+    approval = { state: "wait", ask: assignee, askName: state.staff[assignee]?.name || "", by: uid }; assignee = own; involved = [];
+  }
+  // v48: lists the owner shares (lists.shareWith) – everyone it is shared with sees the to-dos on it.
+  let shared = [];
+  if (listId) { try { shared = (await getDoc(doc(db, "orgs", ORG_ID, "lists", listId))).data()?.shareWith || []; } catch (e) {} }
   const b = writeBatch(db);
   const ref = doc(collection(db, "orgs", ORG_ID, "tasks"));
   const companyId = chat?.companyId || state.me.companyIds?.[0] || null;
   // Personal only for a to-do you make for yourself; it is private.
-  const pf = portfolio === "personal" && assignee !== uid ? "other" : (portfolio || portfolioFor(companyId));
+  const pf = fam ? "personal" : portfolio === "personal" && assignee !== uid ? "other" : (portfolio || portfolioFor(companyId));
   const inv = [...new Set(involved || [])].filter(u => u && u !== assignee);
   b.set(ref, {
-    text: text.slice(0, 500), assignee, createdBy: uid, people: [...new Set([uid, assignee, ...inv])], involved: inv,
+    text: text.slice(0, 500), assignee, createdBy: uid, people: [...new Set([uid, assignee, ...inv, ...shared])], involved: inv, ...(approval ? { approval } : {}),
     due: due || "", status: "open", chatId: chat?.id || null, msgId: msgId || null, listId: listId || null,
     portfolio: pf, private: pf === "personal" || (!!email && assignee === uid),
     ...(email ? { source: "email", emailLink: String(email.link || "").slice(0, 300), emailSubject: String(email.subject || "").slice(0, 200),
@@ -675,6 +688,26 @@ if (typeof window !== "undefined") window.addEventListener("online", () => [...p
 
 // v47e: turn the 06:30 "Good morning" summary in 📌 My reminders off/on (server checks prefs.noMorning).
 export const setMorningOff = off => setDoc(doc(db, "orgs", ORG_ID, "prefs", state.user.uid), { noMorning: !!off }, { merge: true });
+// v48: the owner says yes / no to a to-do a family / outside person gave a staff member.
+export async function approveTask(t, ok) {
+  const a = t.approval || {}, ref = doc(db, "orgs", ORG_ID, "tasks", t.id);
+  if (!ok) return updateDoc(ref, { approval: { ...a, state: "no", at: serverTimestamp() }, status: "done", doneAt: serverTimestamp(), doneBy: state.user.uid });
+  const pf = portfolioFor(state.staff[a.ask]?.companyIds?.[0] || null);
+  await updateDoc(ref, { assignee: a.ask, people: [...new Set([...(t.people || []), a.ask])], approval: { ...a, state: "ok", at: serverTimestamp() }, portfolio: pf === "personal" ? "other" : pf, private: false });
+  callApi("taskPush", { taskId: t.id, only: [a.ask] }).catch(() => {});
+}
+// v48: owner shares a to-do list with people (family / outside people or staff): they see every to-do on it.
+export async function shareList(listId, uids) {
+  const ref = doc(db, "orgs", ORG_ID, "lists", listId), old = (await getDoc(ref)).data()?.shareWith || [];
+  await updateDoc(ref, { shareWith: uids, updatedAt: serverTimestamp() });
+  const add = uids.filter(u => !old.includes(u)), gone = old.filter(u => !uids.includes(u));
+  const s = await getDocs(query(collection(db, "orgs", ORG_ID, "tasks"), where("listId", "==", listId)));
+  for (const d of s.docs) {
+    const x = d.data(); if (x.status !== "open") continue;
+    const ppl = [...new Set([...(x.people || []).filter(u => !gone.includes(u) || u === x.assignee || u === x.createdBy || (x.involved || []).includes(u)), ...add])];
+    if (ppl.join() !== (x.people || []).join()) await updateDoc(d.ref, { people: ppl });
+  }
+}
 // Push notifications: ask permission, get this phone's push token, save it under prefs/{uid}.tokens.
 export async function enablePush() {
   if (!("Notification" in window) || !("serviceWorker" in navigator)) throw new Error("This phone does not support notifications here. Add the app to the home screen first.");
@@ -716,6 +749,7 @@ export const resetPin = (uid, pin) => callApi("resetPin", { uid, pin: String(pin
 const WORK_HOURS = [5, 20]; // 05:00–20:00 phone time
 const inWorkHours = () => { const h = new Date().getHours(); return h >= WORK_HOURS[0] && h < WORK_HOURS[1]; };
 export function shareLocation(force) {
+  if (isFamily()) return Promise.resolve(null); // v48: never for family / outside people
   return new Promise((resolve, reject) => {
     if (!state.user || !navigator.geolocation) return reject(new Error("This phone can't share its location here."));
     if (!force && !inWorkHours()) return resolve(null);
