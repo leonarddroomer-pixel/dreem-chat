@@ -2276,11 +2276,12 @@ function drawPlanTeams() {
   const row = (t, i) => `<div class="prow" data-id="${esc(t.id)}" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 0;border-bottom:1px solid #eee">
       <input data-k="name" value="${esc(t.name)}" style="flex:2 1 150px" ${can ? "" : "disabled"} aria-label="Team name">
       <label class="small" style="display:flex;align-items:center;gap:4px">People <input data-k="people" type="number" min="0" max="500" value="${t.people || 0}" style="width:64px" ${can ? "" : "disabled"}></label>
+      <input data-k="machines" value="${esc((t.machines || []).join(", "))}" placeholder="Tractors / machines (optional), e.g. Tractor 1, Tractor 2" style="flex:3 1 220px" ${can ? "" : "disabled"} aria-label="Tractors or machines of this team">
       <select data-k="section" ${can ? "" : "disabled"} aria-label="Section">${secs.map(x => `<option value="${x.id}" ${x.id === t.section ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>
       <label class="small"><input data-k="active" type="checkbox" ${t.active !== false ? "checked" : ""} ${can ? "" : "disabled"}> in use</label>
       ${can ? `<button class="mini" data-up="${i}" aria-label="Move up">↑</button><button class="mini" data-dn="${i}" aria-label="Move down">↓</button>` : ""}</div>`;
   h(`${planHead("Teams · " + esc(f.name))}<main class="pad" id="ptm">
-    <div class="small">The rows of the week planner. Teams change a lot – the plan only counts people; name people only for special jobs.</div>
+    <div class="small">The rows of the week planner. Teams change a lot – the plan only counts people; name people only for special jobs. Add the team's tractors or machines (comma between them) to give each job its own tractor.</div>
     <div id="tl">${teams.map(row).join("")}</div>
     ${can ? `<button class="btn sec" id="ta">＋ Add a team</button><button class="btn" id="ts">Save</button>` : ""}<div class="err" id="e"></div></main>`);
   planBack(); dirtyOn(document.getElementById("ptm"));
@@ -2297,7 +2298,8 @@ function drawPlanTeams() {
       for (let i = 0; i < rows.length; i++) {
         const r = rows[i], g = k => r.querySelector(`[data-k=${k}]`);
         const name = g("name").value.trim().slice(0, 40); if (!name) continue;
-        await S.saveTeam(f.id, { id: r.dataset.id, name, people: Math.max(0, Math.min(500, +g("people").value || 0)), section: g("section").value, active: g("active").checked, order: i });
+        await S.saveTeam(f.id, { id: r.dataset.id, name, people: Math.max(0, Math.min(500, +g("people").value || 0)), section: g("section").value, active: g("active").checked, order: i,
+          machines: g("machines").value.split(",").map(s => s.trim().slice(0, 30)).filter(Boolean).slice(0, 20) });
       }
       planDirty = false; toast("Saved"); history.back();
     } catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
@@ -2432,13 +2434,14 @@ async function rollOver(f) {
 function teamLoad(f, teamId, day) {
   return pjobs.filter(j => j.team === teamId && j.status !== "done" && !j.anytime && S.planDays(j, f).includes(day)).reduce((a, j) => a + (+j.people || 0), 0);
 }
-function miniCard(j, f, r) {
+function miniCard(j, f, r, mach) {
   const t = typeOf(j.type), col = TYPE_COL[t?.area] || TYPE_COL.Overheads, e = S.planEstimate(j, plan, pBlocks, f, histFor(f, j.type));
   const where = j.allBlocks ? "All blocks" : (j.blocks || []).join(", ");
   const done = j.status === "done", prog = j.progress ? ["", "¼", "½", "¾", "✓"][j.progress] : "";
   return `<div class="pgc" ${r.plan ? `draggable="true" data-drag="job:${j.id}"` : ""} data-pj="${j.id}" title="${esc(j.title)}" style="background:#fff;border:1px solid ${j.rolled && !done ? "#e0a96d" : "#dfe6e0"};border-radius:8px;padding:5px 7px;margin-bottom:5px;cursor:pointer;font-size:12px;line-height:1.3;${done ? "opacity:.55" : ""}">
     <div style="display:flex;gap:4px;align-items:center"><span style="font-size:10px;font-weight:600;padding:1px 6px;border-radius:10px;background:${col[0]};color:${col[1]};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%">${esc(t?.label || "Job")}</span>${prog ? `<b style="margin-left:auto;color:#1f6b3f">${prog}</b>` : ""}</div>
     <div style="font-weight:700;margin-top:2px">${esc(j.title)}</div>
+    ${mach && mach.length ? `<select data-pm="${j.id}" ${r.plan ? "" : "disabled"} aria-label="Tractor" style="font-size:11px;padding:1px 3px;margin:2px 0;max-width:100%;${j.machine ? "" : "color:#8a4b0f"}"><option value="">🚜 which tractor?</option>${[...new Set([...mach, ...(j.machine ? [j.machine] : [])])].map(m => `<option ${m === j.machine ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>` : j.machine ? `<div style="font-size:11px">🚜 ${esc(j.machine)}</div>` : ""}
     <div style="color:#4a5a50">${[where && where !== j.title ? where : "", j.people ? j.people + " ppl" : "", (j.len || 1) > 1 ? j.len + " days" : "", e?.days && r.history ? "≈" + Math.round(e.mh) + " MH" : ""].filter(Boolean).map(esc).join(" · ")}${j.rolled && !done ? ` · <span style="color:#b4540a">rolled on</span>` : ""}</div></div>`;
 }
 // v43: labour budget – estimated man-hours still to do on each day (what is left of each job, spread over its
@@ -2500,14 +2503,23 @@ function drawPlanGrid(pb, f, r) {
           <div class="small" style="align-self:end">People needed<br>of ${have}</div>
           ${cap.map(c => `<div style="background:#fff;border:1px solid #e1e7e2;border-radius:8px;padding:5px 7px;font-size:12px"><b style="color:${c.need > have ? "#b4540a" : "#1d2b22"}">${c.need}</b> / ${have}${c.need > have ? ` <span style="color:#b4540a">· ${c.need - have} short</span>` : ""}${bud && c.d >= today && bud.need[c.d] ? `<div style="color:${bud.need[c.d] > have * bud.hpd ? "#b4540a" : "#4a5a50"}">≈ ${Math.round(bud.need[c.d])} / ${have * bud.hpd} MH</div>` : ""}</div>`).join("")}<div></div>
           <div></div>${days.map(d => `<div style="font-size:12px;font-weight:700;padding:2px;${d === today ? "color:#1f6b3f" : ""}">${dayLabel(d)}${d === today ? " · today" : ""}</div>`).join("")}<div style="font-size:12px;font-weight:700;padding:2px">When there is time</div>`;
+  // v47: one line per job – each team gets as many lines as its busiest day (+1 empty line to add another job).
+  const ord = (a, b) => (a.createdAt?.toMillis?.() ?? (+new Date(a.createdAt) || 0)) - (b.createdAt?.toMillis?.() ?? (+new Date(b.createdAt) || 0));
   for (const t of rows) {
-    html += `<div style="padding:6px 4px;font-size:13px"><b>${esc(t.name)}</b>${t.id ? `<div class="small">${t.people || 0} people</div>` : ""}</div>`;
-    for (const d of days) {
-      const js = pjobs.filter(j => j.team === t.id && !j.anytime && S.planDays(j, f).includes(d)), load = t.id ? teamLoad(f, t.id, d) : 0, over = t.id && load > (+t.people || 0);
-      html += `<div class="pgdrop" data-drop="${esc(t.id)}|${d}" style="min-height:58px;border-radius:8px;padding:4px;background:${over ? "#fdf1e4" : d === today ? "#eef6f0" : "#eef1ef"};${over ? "outline:2px solid #e0a96d" : ""}">${js.map(j => miniCard(j, f, r)).join("")}${over ? `<div style="font-size:11px;color:#8a4b0f">needs ${load}, has ${t.people}</div>` : ""}</div>`;
+    const byDay = Object.fromEntries(days.map(d => [d, pjobs.filter(j => j.team === t.id && !j.anytime && S.planDays(j, f).includes(d)).sort(ord)]));
+    const n = Math.min(12, Math.max(1, ...days.map(d => byDay[d].length) ) + (r.add || r.plan ? 1 : 0)), mach = t.machines || [];
+    html += `<div style="grid-row:span ${n};padding:6px 4px;font-size:13px;border-top:2px solid #dfe6e0"><b>${esc(t.name)}</b>${t.id ? `<div class="small">${t.people || 0} people</div>` : ""}${mach.length ? `<div class="small">🚜 ${mach.map(esc).join(", ")}</div>` : ""}</div>`;
+    const over = Object.fromEntries(days.map(d => { const load = t.id ? teamLoad(f, t.id, d) : 0; return [d, t.id && load > (+t.people || 0) ? load : 0]; }));
+    for (let i = 0; i < n; i++) {
+      for (const d of days) {
+        const j = byDay[d][i], last = i === n - 1;
+        html += `<div class="pgdrop" data-drop="${esc(t.id)}|${d}" style="min-height:${j ? 34 : 22}px;border-radius:6px;padding:3px;${i === 0 ? "border-top:2px solid #dfe6e0;" : ""}background:${over[d] ? "#fdf1e4" : d === today ? "#eef6f0" : "#eef1ef"}">${j ? miniCard(j, f, r, mach) : ""}${last && over[d] ? `<div style="font-size:11px;color:#8a4b0f">needs ${over[d]}, has ${t.people}</div>` : ""}</div>`;
+      }
+      if (i === 0) {
+        const any = open.filter(j => j.anytime && j.team === t.id);
+        html += `<div class="pgdrop" data-drop="${esc(t.id)}|any" style="grid-row:span ${n};min-height:58px;border-radius:8px;padding:4px;border-top:2px solid #dfe6e0;background:#f7f3e6">${any.map(j => miniCard(j, f, r, mach)).join("")}</div>`;
+      }
     }
-    const any = open.filter(j => j.anytime && j.team === t.id);
-    html += `<div class="pgdrop" data-drop="${esc(t.id)}|any" style="min-height:58px;border-radius:8px;padding:4px;background:#f7f3e6">${any.map(j => miniCard(j, f, r)).join("")}</div>`;
   }
   html += `</div></section></div>`;
   pb.innerHTML = html;
@@ -2515,6 +2527,11 @@ function drawPlanGrid(pb, f, r) {
   document.getElementById("pwn").onclick = () => { planWeek++; render(); };
   const w0 = document.getElementById("pw0"); if (w0) w0.onclick = () => { planWeek = 0; render(); };
   document.getElementById("pgtf").onchange = e => { planTodoPf = e.target.value; render(); };
+  // v47: pick the tractor / machine for a job.
+  pb.querySelectorAll("[data-pm]").forEach(sel => {
+    sel.addEventListener("click", e => e.stopPropagation()); sel.addEventListener("mousedown", e => e.stopPropagation());
+    sel.onchange = async () => { const j = pjobs.find(x => x.id === sel.dataset.pm); if (!j) return; try { await S.setPlanJobMachine(j, sel.value); } catch (e) { toast(friendly(e)); } };
+  });
   // v47: tick a to-do off straight from the planner's to-do list (Undo for ~4 s).
   pb.querySelectorAll("[data-ptk]").forEach(cb => {
     cb.addEventListener("mousedown", e => e.stopPropagation());
@@ -2528,7 +2545,7 @@ function drawPlanGrid(pb, f, r) {
   document.getElementById("pwpr").onclick = () => {
     const cell = js => js.map(j => {
       const ty = typeOf(j.type), where = j.allBlocks ? "All blocks" : (j.blocks || []).join(", ");
-      const bits = [ty?.label, where && where !== j.title ? where : "", j.people ? j.people + " ppl" : "", (j.len || 1) > 1 ? j.len + " days" : ""].filter(Boolean).map(esc).join(" · ");
+      const bits = [j.machine ? "🚜 " + j.machine : "", ty?.label, where && where !== j.title ? where : "", j.people ? j.people + " ppl" : "", (j.len || 1) > 1 ? j.len + " days" : ""].filter(Boolean).map(esc).join(" · ");
       return `<div class="j${j.status === "done" ? " d" : ""}"><span class="bx">${j.status === "done" ? "✓" : ""}</span><b>${esc(j.title)}</b>${bits ? `<div class="s">${bits}</div>` : ""}</div>`;
     }).join("");
     let rowsHtml = "";
