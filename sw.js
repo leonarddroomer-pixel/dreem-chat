@@ -1,7 +1,7 @@
 // Service worker: keeps the app shell and Firebase SDK on the phone so the app opens instantly, even offline.
-const CACHE = "dreem-chat-v48";
+const CACHE = "dreem-chat-v49";
 const SDK = "https://www.gstatic.com/firebasejs/11.0.2/";
-const SHELL = ["./", "index.html", "app.css", "js/ui.js", "js/store.js", "js/config.js", "manifest.json", "icon.svg", "icon-192.png", "icon-512.png",
+const SHELL = ["./", "index.html", "app.css", "js/ui.js", "js/store.js", "js/irr.js", "js/config.js", "manifest.json", "icon.svg", "icon-192.png", "icon-512.png",
   SDK + "firebase-app.js", SDK + "firebase-auth.js", SDK + "firebase-firestore.js"];
 self.addEventListener("install", e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: "reload" })))).then(() => self.skipWaiting())));
 // cache:"reload" above bypasses the browser's HTTP cache, so a new version really gets the new files.
