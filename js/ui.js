@@ -249,7 +249,8 @@ function drawHome() {
 function chatListHtml(q) {
   const me = S.state.me, ql = q.trim().toLowerCase();
   const arch = S.state.chats.filter(c => c.archived);
-  let list = S.state.chats.filter(c => !c.archived).concat(showArchived ? arch : []);
+  // v47e: the owner no longer sees other people's 📌 My reminders chats in the list (only his own).
+  let list = S.state.chats.filter(c => !c.archived && !(c.type === "self" && !(c.members || []).includes(S.state.user.uid))).concat(showArchived ? arch : []);
   if (ql) list = list.filter(c => S.chatTitle(c).toLowerCase().includes(ql));
   const openId = view.name === "chat" || view.name === "info" ? view.id : null;
   return (list.length ? list.map(c => {
@@ -1685,6 +1686,7 @@ function drawMe() {
     <button class="btn sec" id="nt">Turn on notifications</button>
     <button class="btn sec" id="snd">${soundsOn() ? "🔔 Sounds on – tap to turn off" : "🔕 Sounds off – tap to turn on"}</button>
     ${S.isOwner() ? `<button class="btn sec" id="erl">📧 Email rules – never / who is responsible</button>` : ""}
+    <button class="btn sec" id="mrn">${S.state.prefs.noMorning ? "📌 Morning summary in My reminders is OFF – tap to turn on" : "📌 Morning summary in My reminders is ON – tap to turn off"}</button>
     <button class="btn sec" id="hwe">${holdWeekend() ? "⏰ Weekend messages wait for Monday 07:00 – tap to turn off" : "⏰ Weekend messages go straight away – tap to hold them for Monday 07:00"}</button>
     <button class="btn sec" id="rbk">${readBack() ? "🔊 Talk button reads back – tap to turn off" : "🔇 Talk button doesn't read back – tap to turn on"}</button>
     <button class="btn sec" id="sl">📍 Share my location now</button>
@@ -1704,6 +1706,7 @@ function drawMe() {
     if (on) sound("sent");
   };
   const erl = document.getElementById("erl"); if (erl) erl.onclick = () => push({ name: "emailRules", tab: view.tab });
+  document.getElementById("mrn").onclick = async ev => { const off = !S.state.prefs.noMorning; try { await S.setMorningOff(off); ev.target.textContent = off ? "📌 Morning summary in My reminders is OFF – tap to turn on" : "📌 Morning summary in My reminders is ON – tap to turn off"; toast(off ? "No more morning summary message" : "Morning summary back on"); } catch (e) { toast(friendly(e)); } };
   document.getElementById("hwe").onclick = ev => { const on = !holdWeekend(); try { localStorage.setItem("dc-holdwe", on ? "on" : "off"); } catch (e) {} ev.target.textContent = on ? "⏰ Weekend messages wait for Monday 07:00 – tap to turn off" : "⏰ Weekend messages go straight away – tap to hold them for Monday 07:00"; };
   document.getElementById("rbk").onclick = ev => { const on = !readBack(); setReadBack(on); ev.target.textContent = on ? "🔊 Talk button reads back – tap to turn off" : "🔇 Talk button doesn't read back – tap to turn on"; };
   document.getElementById("sl").onclick = answerLocate;
@@ -2244,6 +2247,9 @@ function drawPlanJob() {
       <div style="flex:1 1 90px"><label>Days</label><input id="jl" type="number" min="1" max="60" value="${j.len || 1}"></div>
       <div style="flex:1 1 90px"><label>People</label><input id="jp" type="number" min="0" max="500" value="${j.people || 0}"></div></div>
     <label class="small" style="display:block;margin-top:8px"><input type="checkbox" id="jan" ${j.anytime ? "checked" : ""}> When there is time (fill-in job, no day)</label>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
+      <div style="flex:1 1 160px"><label>🔁 Repeat${j.series ? ` <span class="small">(this job is part of a repeating series)</span>` : ""}</label><select id="jrp"><option value="">Does not repeat</option><option value="day">Every working day</option><option value="week">Every week</option><option value="2week">Every 2 weeks</option><option value="month">Every month</option></select></div>
+      <div style="flex:1 1 140px" id="jruw" hidden><label>Until</label><input id="jru" type="date"></div></div>
     <div id="jes" class="small" style="margin:8px 0;padding:8px 10px;background:#eef6f0;border-radius:8px"></div>
     <details ${(j.named || []).length ? "open" : ""}><summary class="small">Special job – name people (optional)</summary><div class="invl" id="jn">${people.map(p => `<label class="chk"><input type="checkbox" value="${p.uid}" ${(j.named || []).includes(p.uid) ? "checked" : ""}>${esc(p.name.split(" ")[0])}</label>`).join("")}</div></details>
     <button class="btn" id="jsv">Save</button>${old ? `<button class="btn red" id="jdl">Delete job</button>` : ""}<div class="err" id="e"></div></main>`);
@@ -2254,13 +2260,43 @@ function drawPlanJob() {
   const upd = () => { const t = estText(read(), f, r); document.getElementById("jes").textContent = t || "Pick a job type with a target, blocks and people to see how long it should take."; };
   document.getElementById("jm").onchange = () => { const tm = teamOf(f, document.getElementById("jm").value); if (tm && !+document.getElementById("jp").value) document.getElementById("jp").value = tm.people || 0; upd(); };
   document.getElementById("ptm").addEventListener("change", upd); upd();
+  // v47e: repeating jobs – copies are made now, one per date, up to the "until" date (max 60), linked by `series`.
+  const rp = document.getElementById("jrp"), ru = document.getElementById("jru");
+  rp.onchange = () => { document.getElementById("jruw").hidden = !rp.value; if (rp.value && !ru.value) { const d = new Date((document.getElementById("jd").value || S.today()) + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + (rp.value === "month" ? 182 : rp.value === "day" ? 27 : 56)); ru.value = d.toISOString().slice(0, 10); } };
+  const repDates = (start, kind, until) => {
+    const out = [], d = new Date(start + "T12:00:00Z"), work = x => { const w = x.getUTCDay(); return w >= 1 && w <= 5 || (w === 6 && f.saturday); };
+    const step = () => { if (kind === "day") { do d.setUTCDate(d.getUTCDate() + 1); while (!work(d)); } else if (kind === "month") { const dom = +start.slice(8, 10); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() + 1); d.setUTCDate(Math.min(dom, new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate())); } else d.setUTCDate(d.getUTCDate() + (kind === "2week" ? 14 : 7)); };
+    for (step(); out.length < 60 && d.toISOString().slice(0, 10) <= until; step()) out.push(d.toISOString().slice(0, 10));
+    return out;
+  };
   document.getElementById("jsv").onclick = async ev => {
     ev.target.disabled = true;
-    try { const x = read(); if (!x.title) { const t = typeOf(x.type); x.title = [t?.label, x.allBlocks ? "all blocks" : x.blocks.join(", ")].filter(Boolean).join(" ") ; } await S.savePlanJob(x); planDirty = false; toast("Saved"); history.back(); }
+    try {
+      const x = read(); if (!x.title) { const t = typeOf(x.type); x.title = [t?.label, x.allBlocks ? "all blocks" : x.blocks.join(", ")].filter(Boolean).join(" ") ; }
+      const kind = rp.value;
+      if (kind && (!x.day || x.anytime)) throw new Error("Pick a start day to repeat the job (not 'when there is time').");
+      if (kind && !ru.value) throw new Error("Pick until when it repeats.");
+      const id = await S.savePlanJob(x);
+      if (kind) {
+        const series = x.series || id, dates = repDates(x.day, kind, ru.value);
+        if (!x.series) await S.savePlanJob({ ...x, id, series });
+        for (const d of dates) await S.savePlanJob({ ...x, id: undefined, day: d, series, source: "repeat" });
+        toast(`Saved + ${dates.length} repeat${dates.length === 1 ? "" : "s"}${dates.length === 60 ? " (60 is the most at once)" : ""}`);
+      } else toast("Saved");
+      planDirty = false; history.back();
+    }
     catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
   };
   const dl = document.getElementById("jdl");
-  if (dl) dl.onclick = async () => { if (!confirm("Delete this job?")) return; try { await S.deletePlanJob(old.id); planDirty = false; history.back(); } catch (e) { toast(friendly(e)); } };
+  if (dl) dl.onclick = async () => {
+    if (!confirm("Delete this job?")) return;
+    try {
+      const later = old.series ? pjobs.filter(x => x.series === old.series && x.id !== old.id && x.status !== "done" && (x.day || "") > (old.day || "")) : [];
+      await S.deletePlanJob(old.id);
+      if (later.length && confirm(`Also delete the ${later.length} later repeat${later.length === 1 ? "" : "s"} of this job?`)) for (const x of later) await S.deletePlanJob(x.id);
+      planDirty = false; history.back();
+    } catch (e) { toast(friendly(e)); }
+  };
 }
 const AREA_ORDER = { Field: 0, "Field support": 1, Packshed: 2, Overheads: 3, Development: 4 };
 const typeSort = (a, b) => (AREA_ORDER[a.area] ?? 9) - (AREA_ORDER[b.area] ?? 9) || a.label.localeCompare(b.label);
@@ -2445,7 +2481,7 @@ function miniCard(j, f, r, mach) {
   const done = j.status === "done", prog = j.progress ? ["", "¼", "½", "¾", "✓"][j.progress] : "";
   return `<div class="pgc" ${r.plan ? `draggable="true" data-drag="job:${j.id}"` : ""} data-pj="${j.id}" title="${esc(j.title)}" style="background:#fff;border:1px solid ${j.rolled && !done ? "#e0a96d" : "#dfe6e0"};border-radius:8px;padding:5px 7px;margin-bottom:5px;cursor:pointer;font-size:12px;line-height:1.3;${done ? "opacity:.55" : ""}">
     <div style="display:flex;gap:4px;align-items:center"><span style="font-size:10px;font-weight:600;padding:1px 6px;border-radius:10px;background:${col[0]};color:${col[1]};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%">${esc(t?.label || "Job")}</span>${prog ? `<b style="margin-left:auto;color:#1f6b3f">${prog}</b>` : ""}</div>
-    <div style="font-weight:700;margin-top:2px">${esc(j.title)}</div>
+    <div style="font-weight:700;margin-top:2px">${j.series ? `<span title="Repeating job">🔁</span> ` : ""}${esc(j.title)}</div>
     ${mach && mach.length ? `<select data-pm="${j.id}" ${r.plan ? "" : "disabled"} aria-label="Tractor" style="font-size:11px;padding:1px 3px;margin:2px 0;max-width:100%;${j.machine ? "" : "color:#8a4b0f"}"><option value="">🚜 which tractor?</option>${[...new Set([...mach, ...(j.machine ? [j.machine] : [])])].map(m => `<option ${m === j.machine ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>` : j.machine ? `<div style="font-size:11px">🚜 ${esc(j.machine)}</div>` : ""}
     <div style="color:#4a5a50">${[where && where !== j.title ? where : "", j.people ? j.people + " ppl" : "", (j.len || 1) > 1 ? j.len + " days" : "", e?.days && r.history ? "≈" + Math.round(e.mh) + " MH" : ""].filter(Boolean).map(esc).join(" · ")}${j.rolled && !done ? ` · <span style="color:#b4540a">rolled on</span>` : ""}</div></div>`;
 }
