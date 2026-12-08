@@ -673,6 +673,8 @@ async function notifyServer(chatId, msgId) {
 }
 if (typeof window !== "undefined") window.addEventListener("online", () => [...pending].forEach(([m, c]) => notifyServer(c, m)));
 
+// v47e: turn the 06:30 "Good morning" summary in 📌 My reminders off/on (server checks prefs.noMorning).
+export const setMorningOff = off => setDoc(doc(db, "orgs", ORG_ID, "prefs", state.user.uid), { noMorning: !!off }, { merge: true });
 // Push notifications: ask permission, get this phone's push token, save it under prefs/{uid}.tokens.
 export async function enablePush() {
   if (!("Notification" in window) || !("serviceWorker" in navigator)) throw new Error("This phone does not support notifications here. Add the app to the home screen first.");
@@ -893,7 +895,7 @@ export async function savePlanJob(j) {
   const data = {
     farmId: j.farmId, title: String(j.title || "").trim().slice(0, 200), type: j.type || "", blocks: (j.blocks || []).slice(0, 60), allBlocks: !!j.allBlocks,
     team: j.team || "", day: j.day || "", len: Math.max(1, Math.min(60, +j.len || 1)), people: Math.max(0, Math.min(500, +j.people || 0)),
-    named: (j.named || []).slice(0, 30), anytime: !!j.anytime, todoId: j.todoId || "", updatedAt: serverTimestamp()
+    named: (j.named || []).slice(0, 30), anytime: !!j.anytime, todoId: j.todoId || "", series: j.series || "", machine: String(j.machine || "").slice(0, 30), updatedAt: serverTimestamp()
   };
   if (!data.title) throw new Error("Type what the job is.");
   if (j.id) { await updateDoc(pdoc("planJobs", j.id), data); return j.id; }
