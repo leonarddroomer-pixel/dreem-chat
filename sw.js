@@ -1,5 +1,5 @@
 // Service worker: keeps the app shell and Firebase SDK on the phone so the app opens instantly, even offline.
-const CACHE = "dreem-chat-v47";
+const CACHE = "dreem-chat-v47b";
 const SDK = "https://www.gstatic.com/firebasejs/11.0.2/";
 const SHELL = ["./", "index.html", "app.css", "js/ui.js", "js/store.js", "js/config.js", "manifest.json", "icon.svg", "icon-192.png", "icon-512.png",
   SDK + "firebase-app.js", SDK + "firebase-auth.js", SDK + "firebase-firestore.js"];
