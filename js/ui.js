@@ -19,6 +19,7 @@ let replyTo = null, fwdMsg = null, ships = null, unsubShip = null, editing = nul
 let emailSugs = [], unsubEmail = null, events = [], unsubEv = null, todoView = "list", calMode = "week", calDay = null;
 // v38: Planner module (setup first; the week planner follows).
 let plan = { farms: [], teams: [], types: [], perms: {} }, unsubPlan = null, planFarm = null, planDirty = false;
+let instrs = [], unsubInstr = null; // v50: work instructions
 const BUYFOR = ["Packshed", "Farm", "Workshop", "Office", "Cleaning", "Other"];
 
 function toast(msg) {
@@ -89,6 +90,7 @@ async function boot() {
       unsubLists = S.watchLists(l => { lists = S.isFamily() ? l.filter(x => (x.shareWith || []).includes(S.state.user.uid)) : l; if (view.name === "home") render(); });
       unsubBuy = S.watchBuy(l => { buys = l; if (view.name === "home") render(); });
       unsubNotes = S.watchNotes(l => { notes = l; if (view.name === "home" && view.tab === "notes") render(); });
+      if (!unsubInstr) unsubInstr = S.watchInstructions(l => { instrs = l; if (view.name === "instrs") drawInstrs(); });
       unsubSug = S.watchSuggestions(l => { suggestions = l; if (view.name === "chat") drawMessages(lastList); });
       if (unsubSched) unsubSched();
       unsubSched = S.watchScheduled(l => { scheduled = l; drawSchedBar(); });
@@ -126,7 +128,7 @@ function render() {
   const key = [view.name, view.tab || "", view.id || "", todoView].join("|");
   const keepTop = key === lastKey ? (document.getElementById("m")?.scrollTop || 0) : 0;
   ({ setup: drawSetup, login: drawLogin, home: drawHome, chat: drawChat, newGroup: drawNewGroup,
-     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe, vis: drawVis, involve: drawInvolve, event: drawEvent, vocab: drawVocab, repeats: drawRepeats, report: drawReport, planTeams: drawPlanTeams, planTypes: drawPlanTypes, planBlocks: drawPlanBlocks, planPerms: drawPlanPerms, planJob: drawPlanJob, planAdd: drawPlanAdd, buyPerms: drawBuyPerms, shareTo: drawShareTo, emailRules: drawEmailRules, listShare: drawListShare }[view.name] || (() => {}))();
+     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe, vis: drawVis, involve: drawInvolve, event: drawEvent, vocab: drawVocab, repeats: drawRepeats, report: drawReport, planTeams: drawPlanTeams, planTypes: drawPlanTypes, planBlocks: drawPlanBlocks, planPerms: drawPlanPerms, planJob: drawPlanJob, planAdd: drawPlanAdd, buyPerms: drawBuyPerms, shareTo: drawShareTo, emailRules: drawEmailRules, listShare: drawListShare, instrs: drawInstrs, instr: drawInstr, instrEdit: drawInstrEdit }[view.name] || (() => {}))();
   if (keepTop) { const m2 = document.getElementById("m"); if (m2) m2.scrollTop = keepTop; }
   lastKey = key;
   drawSide();
@@ -1280,6 +1282,106 @@ function drawShip(m) {
     catch (e) { toast(friendly(e)); cb.checked = !cb.checked; }
   });
 }
+// ---------- v50: work instructions (RDT layout: supervisor instruction + production manager check) ----------
+const instrFor = j => instrs.find(i => i.status === "approved" && i.jobType && i.jobType === j.type
+  && (!(i.blocks || []).length || j.allBlocks || (j.blocks || []).some(b => i.blocks.includes(String(b).toUpperCase()))));
+document.addEventListener("click", e => { const b = e.target.closest && e.target.closest("[data-pi]"); if (!b) return; e.preventDefault(); e.stopPropagation(); push({ name: "instr", id: b.dataset.pi }); }, true);
+function drawInstrs() {
+  const mgr = S.isManager();
+  const list = instrs.slice().sort((a, b) => (a.status === b.status ? 0 : a.status === "approved" ? 1 : -1) || String(a.activity || "").localeCompare(b.activity || "") || String(a.title).localeCompare(b.title));
+  h(`<header><button id="bk">←</button><h1>📘 Work instructions</h1></header><main>
+    <div class="pad"><input id="iq" type="search" placeholder="Search: pruning, thinning, C6A…">${mgr ? `<button class="btn sec" id="inew" style="margin-top:8px">＋ New instruction</button>` : ""}</div>
+    ${list.map(i => `<div class="row" data-io="${i.id}" data-txt="${esc([i.title, i.activity, i.ref, (i.blocks || []).join(" "), i.season].join(" ").toLowerCase())}"><div class="t"><div class="n">${esc(i.title)}${i.status !== "approved" ? ` <span class="tag" style="background:#fdf1e4;color:#8a4b0f">Draft – needs a manager's OK</span>` : ""}</div>
+      <div class="s">${esc([i.activity, (i.blocks || []).join(", ") || "All blocks", i.season, i.ref].filter(Boolean).join(" · "))}</div></div></div>`).join("") || `<div class="pad small">No instructions yet.${mgr ? " Tap ＋ New instruction, or send Piet's report to Claude to draft them." : ""}</div>`}</main>`);
+  document.getElementById("bk").onclick = () => history.back();
+  const iq = document.getElementById("iq");
+  iq.oninput = () => { const q = iq.value.toLowerCase().trim(); document.querySelectorAll("[data-io]").forEach(r => r.hidden = !!q && !q.split(/\s+/).every(w => r.dataset.txt.includes(w))); };
+  document.querySelectorAll("[data-io]").forEach(r => r.onclick = () => push({ name: "instr", id: r.dataset.io }));
+  const nw = document.getElementById("inew"); if (nw) nw.onclick = () => push({ name: "instrEdit", id: "" });
+}
+function instrSteps(i, lang) { const a = i.stepsAf || [], e = i.stepsEn || []; return lang === "en" ? (e.length ? e : a) : (a.length ? a : e); }
+async function drawInstr() {
+  const i = instrs.find(x => x.id === view.id); if (!i) return history.back();
+  const mgr = S.isManager(), lang = view.lang || (i.stepsAf?.length ? "af" : "en"), both = i.stepsAf?.length && i.stepsEn?.length;
+  const ty = plan.types.find(t => t.id === i.jobType), bn = Object.entries(i.blockNotes || {});
+  const L = lang === "af" ? { steps: "Werksbeskrywing", tools: "Gereedskap", info: "Algemene inligting", blocks: "Boorde", notes: "Per boord" } : { steps: "Operation description", tools: "Tools required", info: "General information", blocks: "Blocks", notes: "Per block" };
+  h(`<header><button id="bk">←</button><h1>📘 ${esc(i.title)}</h1></header><main class="pad">
+    ${i.status !== "approved" ? `<div class="dhint" style="background:#fdf1e4">Draft – supervisors only see it once a manager has approved it.${mgr ? ` <button class="mini" id="iap">✓ Approve</button>` : ""}</div>` : ""}
+    ${both ? `<div class="chips" style="padding-left:0"><button data-lg="af" class="${lang === "af" ? "on" : ""}">Afrikaans</button><button data-lg="en" class="${lang === "en" ? "on" : ""}">English</button></div>` : ""}
+    <div class="small">${esc([i.ref && "Ref " + i.ref, i.activity, ty?.label, i.season, "rev " + (i.revision || 1), i.source && "Source: " + i.source].filter(Boolean).join(" · "))}</div>
+    <div class="small"><b>${L.blocks}:</b> ${esc((i.blocks || []).join(", ") || "All")}</div>
+    ${bn.length ? `<div class="sect" style="padding-left:0">${L.notes}</div>${bn.map(([b, n]) => `<div><b>${esc(b)}</b>: ${esc(n)}</div>`).join("")}` : ""}
+    <div class="sect" style="padding-left:0">${L.steps}</div><ol style="margin:0;padding-left:22px">${instrSteps(i, lang).map(s => `<li style="margin-bottom:6px">${esc(s)}</li>`).join("")}</ol>
+    ${(i.tools || []).length ? `<div class="sect" style="padding-left:0">${L.tools}</div><ul style="margin:0;padding-left:22px">${i.tools.map(s => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}
+    ${(i.info || []).length ? `<div class="sect" style="padding-left:0">${L.info}</div><ul style="margin:0;padding-left:22px">${i.info.map(s => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:14px">${i.status === "approved" ? `<button class="btn" id="ird" disabled>…</button>` : ""}<button class="btn sec" id="ipr">🖨 Print (instruction + check sheet)</button>
+      ${mgr ? `<button class="btn sec" id="ied">✏️ Change</button>` : ""}${S.isOwner() ? `<button class="btn red" id="idl">Delete</button>` : ""}</div>
+    ${mgr ? `<div class="sect" style="padding-left:0">Read by</div><div class="small" id="irl">…</div>` : ""}</main>`);
+  document.getElementById("bk").onclick = () => history.back();
+  document.querySelectorAll("[data-lg]").forEach(b => b.onclick = () => { view.lang = b.dataset.lg; drawInstr(); });
+  const ap = document.getElementById("iap"); if (ap) ap.onclick = async () => { ap.disabled = true; try { await S.approveInstruction(i); toast("Approved – supervisors can see it now"); } catch (e) { toast(friendly(e)); ap.disabled = false; } };
+  const ed = document.getElementById("ied"); if (ed) ed.onclick = () => push({ name: "instrEdit", id: i.id });
+  const dl = document.getElementById("idl"); if (dl) dl.onclick = async () => { if (!confirm("Delete this instruction?")) return; try { await S.deleteInstruction(i.id); history.back(); } catch (e) { toast(friendly(e)); } };
+  document.getElementById("ipr").onclick = () => printInstr(i, lang);
+  const rd = document.getElementById("ird");
+  if (rd) { const me = await S.myInstrRead(i); const cur = me && (me.revision || 1) >= (i.revision || 1);
+    rd.textContent = cur ? "✓ You have read this" : me ? "✓ I have read this new version" : "✓ I have read this"; rd.disabled = !!cur;
+    rd.onclick = async () => { rd.disabled = true; try { await S.markInstrRead(i); rd.textContent = "✓ You have read this"; toast("Thank you – saved"); } catch (e) { toast(friendly(e)); rd.disabled = false; } }; }
+  const rl = document.getElementById("irl");
+  if (rl) { try { const r = await S.instrReadBy(i.id); rl.innerHTML = r.length ? r.map(x => `${esc(S.state.staff[x.uid]?.name || "?")} <span class="small">(${x.at?.toDate ? x.at.toDate().toLocaleDateString("en-ZA") : ""}${(x.revision || 1) < (i.revision || 1) ? ", older version" : ""})</span>`).join("<br>") : "Nobody yet."; } catch (e) { rl.textContent = ""; } }
+}
+function printInstr(i, lang) {
+  const steps = instrSteps(i, lang), af = lang === "af", f = curFarm(), ty = plan.types.find(t => t.id === i.jobType);
+  const L = af ? ["Werksinstruksie", "Werksinstruksie: Kontrole", "Verw. no", "Datum", "Boord", "Toesighouer", "Aktiwiteit", "Begin tyd", "Eind tyd", "# Mense", "Teiken", "Werksbeskrywing", "Algemene inligting", "Gereedskap", "Opmerkings", "Kontrole 1", "Kontrole 2", "Kontrole 3", "Algemene opmerking", "Produksiebestuurder"] :
+    ["Work Instruction", "Work Instruction: Check", "Ref no", "Date", "Block", "Supervisor", "Activity", "Start time", "End time", "# People", "Target", "Operation description", "General information", "Tools required", "Comments", "Check 1", "Check 2", "Check 3", "General comment", "Production manager"];
+  const head = `<table class="h"><tr><th>${L[2]}</th><td>${esc(i.ref || "")}</td><th>${L[3]}</th><td></td></tr><tr><th>${L[4]}</th><td>${esc((i.blocks || []).join(", ") || "")}</td><th>${L[5]}</th><td></td></tr><tr><th>${L[6]}</th><td>${esc(i.activity || ty?.label || "")}</td><th>${L[9]}</th><td></td></tr><tr><th>${L[7]}</th><td></td><th>${L[10]}</th><td></td></tr><tr><th>${L[8]}</th><td></td><th></th><td></td></tr></table>`;
+  const notes = Object.entries(i.blockNotes || {});
+  const w = window.open("", "_blank"); if (!w) return toast("Allow pop-ups to print");
+  w.document.write(`<!doctype html><title>${esc(i.title)}</title><style>@page{size:A4;margin:14mm}body{font:12px system-ui;margin:0}h2{font-size:16px;margin:0 0 8px}table{border-collapse:collapse;width:100%;margin-bottom:10px}td,th{border:1px solid #888;padding:5px;text-align:left;vertical-align:top}table.h th{width:16%;background:#f1f1f1}.pg{page-break-after:always}.ln{border-bottom:1px solid #999;height:22px}.c{width:13%}</style>
+    <div class="pg"><h2>${L[0]}: ${esc(f?.name || "")} – ${esc(i.title)}</h2>${head}
+    <h3>${L[11]}</h3><ol>${steps.map(s => `<li>${esc(s)}</li>`).join("")}</ol>
+    ${notes.length ? `<h3>${af ? "Per boord" : "Per block"}</h3>${notes.map(([b, n]) => `<div><b>${esc(b)}</b>: ${esc(n)}</div>`).join("")}` : ""}
+    ${(i.info || []).length ? `<h3>${L[12]}</h3><ol>${i.info.map(s => `<li>${esc(s)}</li>`).join("")}</ol>` : ""}
+    ${(i.tools || []).length ? `<h3>${L[13]}</h3><ol>${i.tools.map(s => `<li>${esc(s)}</li>`).join("")}</ol>` : ""}
+    <h3>${L[14]}</h3><div class="ln"></div><div class="ln"></div><div class="ln"></div>
+    <p class="small">Rev ${i.revision || 1}${i.source ? " · " + esc(i.source) : ""}</p></div>
+    <div><h2>${L[1]}: ${esc(i.title)}</h2>${head}
+    <table><tr><th>${L[11]}</th><th class="c">${L[15]}</th><th class="c">${L[16]}</th><th class="c">${L[17]}</th></tr>${steps.map(s => `<tr><td>${esc(s)}</td><td></td><td></td><td></td></tr>`).join("")}</table>
+    <h3>${L[18]}</h3><div class="ln"></div><div class="ln"></div><p>${L[19]}: ______________________ &nbsp; ${L[3]}: ____________</p></div>`);
+  w.document.close(); w.focus(); w.print();
+}
+function drawInstrEdit() {
+  if (!S.isManager()) return history.back();
+  const i = view.id ? instrs.find(x => x.id === view.id) : { title: "", blocks: [], stepsAf: [], stepsEn: [], tools: [], info: [], blockNotes: {} };
+  if (!i) return history.back();
+  const types = plan.types.filter(t => t.plan);
+  const ta = (id, v, rows = 5, ph = "") => `<textarea id="${id}" rows="${rows}" placeholder="${esc(ph)}" style="width:100%;font:inherit;padding:8px;border:1px solid #ccc;border-radius:8px">${esc((v || []).join("\n"))}</textarea>`;
+  h(`<header><button id="bk">←</button><h1>${view.id ? "Change instruction" : "New instruction"}</h1></header><main class="pad">
+    <label>Name</label><input id="it" value="${esc(i.title)}" placeholder="e.g. Summer pruning – bearing blocks">
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><div style="flex:1 1 140px"><label>Ref no</label><input id="ir" value="${esc(i.ref || "")}" placeholder="e.g. SS-B1A-2026"></div>
+      <div style="flex:1 1 140px"><label>Season</label><input id="is" value="${esc(i.season || "")}" placeholder="e.g. 2026/27"></div></div>
+    <label>Activity</label><input id="ia" value="${esc(i.activity || "")}" placeholder="e.g. Summer prune">
+    <label>Planner job type (shows 📘 on these jobs)</label>${types.length ? `<select id="iy"><option value="">–</option>${types.map(t => `<option value="${t.id}" ${t.id === i.jobType ? "selected" : ""}>${esc(t.label)}</option>`).join("")}</select>` : `<input id="iy" value="${esc(i.jobType || "")}" placeholder="open the Planner once to pick from the list">`}
+    <label>Blocks (comma between them; empty = all blocks)</label><input id="ib" value="${esc((i.blocks || []).join(", "))}" placeholder="e.g. B1A, F6">
+    <label>Steps – Afrikaans (one per line)</label>${ta("i1", i.stepsAf, 6)}
+    <label>Steps – English (one per line)</label>${ta("i2", i.stepsEn, 6)}
+    <label>Per block (one per line, e.g. "C6A: about 49 shoots per tree")</label><textarea id="in" rows="4" style="width:100%;font:inherit;padding:8px;border:1px solid #ccc;border-radius:8px">${esc(Object.entries(i.blockNotes || {}).map(([b, n]) => b + ": " + n).join("\n"))}</textarea>
+    <label>Tools required (one per line)</label>${ta("io", i.tools, 4, "Pruning shears + saws\nLadders\nAlcohol – disinfect\nTree sealer")}
+    <label>General information (one per line)</label>${ta("ii", i.info, 3, "1 person per row")}
+    <label>Source</label><input id="ic" value="${esc(i.source || "")}" placeholder="e.g. Piet – visit 05/10/2026">
+    <div class="small" style="margin-top:8px">Saving makes it a draft again – a manager must approve it before supervisors see it.</div>
+    <button class="btn" id="isv">Save</button><div class="err" id="e"></div></main>`);
+  document.getElementById("bk").onclick = () => history.back();
+  document.getElementById("isv").onclick = async ev => {
+    ev.target.disabled = true;
+    const bn = {}; val("in").split("\n").forEach(l => { const m = l.match(/^\s*([^:]{1,20}):\s*(.+)$/); if (m) bn[m[1].trim().toUpperCase()] = m[2].trim().slice(0, 400); });
+    try {
+      const id = await S.saveInstruction({ ...i, id: view.id || "", title: val("it"), ref: val("ir"), season: val("is"), activity: val("ia"), jobType: document.getElementById("iy").value, blocks: val("ib"),
+        stepsAf: val("i1"), stepsEn: val("i2"), blockNotes: bn, tools: val("io"), info: val("ii"), source: val("ic") });
+      toast("Saved as a draft – a manager must approve it"); history.back();
+    } catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
+  };
+}
 // v48: owner picks who else sees a to-do list (family / outside people first). They see every to-do on it.
 function drawListShare() {
   const l = lists.find(x => x.id === view.listId); if (!l || !S.isOwner()) return history.back();
@@ -1727,6 +1829,7 @@ function drawMe() {
     <button class="btn sec" id="cp">Change my PIN</button>
     ${S.isOwner() ? `<button class="btn sec" id="adm">⚙️ Admin – staff</button>` : ""}
     ${S.canSeeReport() ? `<button class="btn sec" id="rpt">📊 Team report</button>` : ""}
+    ${S.isFamily() ? "" : `<button class="btn sec" id="ins">📘 Work instructions</button>`}
     ${S.isManager() ? `<button class="btn sec" id="voc">📖 Word list for the AI</button>` : ""}
     <button class="btn sec" id="nt">Turn on notifications</button>
     <button class="btn sec" id="snd">${soundsOn() ? "🔔 Sounds on – tap to turn off" : "🔕 Sounds off – tap to turn on"}</button>
@@ -1744,6 +1847,7 @@ function drawMe() {
   document.getElementById("nt").onclick = () => askNotify(true);
   const rpt = document.getElementById("rpt"); if (rpt) rpt.onclick = () => push({ name: "report" });
   const voc = document.getElementById("voc"); if (voc) voc.onclick = () => push({ name: "vocab" });
+  const ins = document.getElementById("ins"); if (ins) ins.onclick = () => push({ name: "instrs" });
   document.getElementById("snd").onclick = ev => {
     const on = !soundsOn();
     try { localStorage.setItem("dc-sounds", on ? "on" : "off"); } catch (e) {}
@@ -2039,11 +2143,11 @@ function drawPlan(m) {
   if (!planSub) planSub = wide() && r.plan ? "grid" : "week";
   if (planSub === "grid" && !wide()) planSub = "week";
   if (r.plan) rollOver(f);
-  const subs = [...(wide() && r.view ? [["grid", "Week planner"]] : []), ["week", "My week"], ["list", "Job list"], ...(r.history || r.report ? [["hours", "Hours & report"]] : []), ["setup", "Setup"]];
+  const subs = [...(wide() && r.view ? [["grid", "Week planner"]] : []), ["week", "My week"], ["list", "Job list"], ...(r.history || r.report ? [["hours", "Hours & report"]] : []), ["setup", "Setup"], ["instr", "📘 Instructions"]];
   m.innerHTML = `<div class="pad" style="padding-bottom:0"><div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px"><h2 style="margin:0">Planner</h2>${farmPick() || `<span class="small" style="margin-left:8px">${esc(f.name)}</span>`}</div></div>
     <div class="chips">${subs.map(([k, l]) => `<button data-ps="${k}" class="${planSub === k ? "on" : ""}">${l}</button>`).join("")}</div><div id="pbody"></div>`;
   wireFarmPick();
-  m.querySelectorAll("[data-ps]").forEach(b => b.onclick = () => { planSub = b.dataset.ps; render(); });
+  m.querySelectorAll("[data-ps]").forEach(b => b.onclick = () => { if (b.dataset.ps === "instr") return push({ name: "instrs" }); planSub = b.dataset.ps; render(); });
   const pb = document.getElementById("pbody");
   if (planSub === "grid") { pb.style.maxWidth = "none"; m.style.maxWidth = "none"; }
   if (planSub === "grid") drawPlanGrid(pb, f, r);
@@ -2142,7 +2246,7 @@ function jobCard(j, f, r, opts = {}) {
   const est = estText(j, f, r), named = (j.named || []).map(u => S.state.staff[u]?.name?.split(" ")[0]).filter(Boolean).join(", ");
   const sub = [tm?.name, j.people ? j.people + " people" : "", named, opts.note].filter(Boolean).join(" · ");
   return `<div class="pjob" style="background:#fff;border:1px solid #e1e7e2;border-radius:12px;padding:10px 12px;margin:0 12px 8px;${j.status === "done" ? "opacity:.6" : ""}">
-    <div ${r.plan ? `data-pj="${j.id}" style="cursor:pointer"` : ""}><div style="font-weight:700">${jobName(j)}</div>
+    <div ${r.plan ? `data-pj="${j.id}" style="cursor:pointer"` : ""}><div style="font-weight:700">${jobName(j)}</div>${instrFor(j) ? `<button class="mini" data-pi="${instrFor(j).id}" style="margin:4px 0">📘 Instruction</button>` : ""}
     ${sub ? `<div class="small">${esc(sub)}</div>` : ""}${est ? `<div class="small" style="color:#33433a">${esc(est)}</div>` : ""}</div>
     ${canTick ? `<div role="group" aria-label="How far" style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin-top:8px">${PROG.map((l, i) => `<button class="mini" data-pp="${j.id}" data-v="${i}" style="height:38px;${(j.progress || 0) === i ? (i === 4 ? "background:#1f6b3f;color:#fff;border-color:#1f6b3f" : "background:#e3f1e6;border-color:#1f6b3f;font-weight:700") : ""}">${l}</button>`).join("")}</div>`
       : (j.progress ? `<div class="small" style="margin-top:4px">${PROG[j.progress]}</div>` : "")}</div>`;
@@ -2526,7 +2630,7 @@ function miniCard(j, f, r, mach) {
   const done = j.status === "done", prog = j.progress ? ["", "¼", "½", "¾", "✓"][j.progress] : "";
   return `<div class="pgc" ${r.plan ? `draggable="true" data-drag="job:${j.id}"` : ""} data-pj="${j.id}" title="${esc(j.title)}" style="background:#fff;border:1px solid ${j.rolled && !done ? "#e0a96d" : "#dfe6e0"};border-radius:8px;padding:5px 7px;margin-bottom:5px;cursor:pointer;font-size:12px;line-height:1.3;${done ? "opacity:.55" : ""}">
     <div style="display:flex;gap:4px;align-items:center"><span style="font-size:10px;font-weight:600;padding:1px 6px;border-radius:10px;background:${col[0]};color:${col[1]};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%">${esc(t?.label || "Job")}</span>${prog ? `<b style="margin-left:auto;color:#1f6b3f">${prog}</b>` : ""}</div>
-    <div style="font-weight:700;margin-top:2px">${j.series ? `<span title="Repeating job">🔁</span> ` : ""}${esc(j.title)}</div>
+    <div style="font-weight:700;margin-top:2px">${j.series ? `<span title="Repeating job">🔁</span> ` : ""}${esc(j.title)}${instrFor(j) ? ` <span data-pi="${instrFor(j).id}" title="Open the work instruction" style="cursor:pointer">📘</span>` : ""}</div>
     ${mach && mach.length ? `<select data-pm="${j.id}" ${r.plan ? "" : "disabled"} aria-label="Tractor" style="font-size:11px;padding:1px 3px;margin:2px 0;max-width:100%;${j.machine ? "" : "color:#8a4b0f"}"><option value="">🚜 which tractor?</option>${[...new Set([...mach, ...(j.machine ? [j.machine] : [])])].map(m => `<option ${m === j.machine ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>` : j.machine ? `<div style="font-size:11px">🚜 ${esc(j.machine)}</div>` : ""}
     <div style="color:#4a5a50">${[where && where !== j.title ? where : "", j.people ? j.people + " ppl" : "", (j.len || 1) > 1 ? j.len + " days" : "", e?.days && r.history ? "≈" + Math.round(e.mh) + " MH" : ""].filter(Boolean).map(esc).join(" · ")}${j.rolled && !done ? ` · <span style="color:#b4540a">rolled on</span>` : ""}</div></div>`;
 }
