@@ -708,6 +708,30 @@ export async function shareList(listId, uids) {
     if (ppl.join() !== (x.people || []).join()) await updateDoc(d.ref, { people: ppl });
   }
 }
+// v50: work instructions (from Piet's plans, RDT layout). Any manager writes and approves; everyone else (not family)
+// reads approved ones. instrReads/{instrId}_{uid} = "I have read this".
+const icol = () => collection(db, "orgs", ORG_ID, "instructions");
+export function watchInstructions(cb) {
+  if (isFamily()) { cb([]); return () => {}; }
+  const q = isManager() ? icol() : query(icol(), where("status", "==", "approved"));
+  return onSnapshot(q, s => cb(s.docs.map(d => ({ id: d.id, ...d.data() }))), () => cb([]));
+}
+const ilines = v => (Array.isArray(v) ? v : String(v || "").split("\n")).map(x => String(x).trim()).filter(Boolean).slice(0, 40).map(x => x.slice(0, 600));
+export async function saveInstruction(x) {
+  if (!isManager()) throw new Error("Only managers can change work instructions.");
+  const title = String(x.title || "").trim().slice(0, 120); if (!title) throw new Error("Give the instruction a name.");
+  const d = { title, ref: String(x.ref || "").trim().slice(0, 40), activity: String(x.activity || "").trim().slice(0, 60), jobType: x.jobType || "",
+    blocks: ilines(String(x.blocks || "").replace(/,/g, "\n")).map(b => b.toUpperCase().slice(0, 20)), blockNotes: x.blockNotes || {},
+    season: String(x.season || "").slice(0, 20), stepsAf: ilines(x.stepsAf), stepsEn: ilines(x.stepsEn), tools: ilines(x.tools), info: ilines(x.info),
+    source: String(x.source || "").slice(0, 200), status: "draft", updatedBy: state.user.uid, updatedAt: serverTimestamp() };
+  if (x.id) { await updateDoc(doc(icol(), x.id), { ...d, revision: (x.revision || 1) + (x.status === "approved" ? 1 : 0) }); return x.id; }
+  const ref = doc(icol()); await setDoc(ref, { ...d, revision: 1, createdBy: state.user.uid, createdAt: serverTimestamp() }); return ref.id;
+}
+export const approveInstruction = x => updateDoc(doc(icol(), x.id), { status: "approved", approvedBy: state.user.uid, approvedAt: serverTimestamp() });
+export const deleteInstruction = id => deleteDoc(doc(icol(), id));
+export const markInstrRead = x => setDoc(doc(db, "orgs", ORG_ID, "instrReads", x.id + "_" + state.user.uid), { instr: x.id, uid: state.user.uid, revision: x.revision || 1, at: serverTimestamp() });
+export async function myInstrRead(x) { try { return (await getDoc(doc(db, "orgs", ORG_ID, "instrReads", x.id + "_" + state.user.uid))).data() || null; } catch (e) { return null; } }
+export async function instrReadBy(id) { const s = await getDocs(query(collection(db, "orgs", ORG_ID, "instrReads"), where("instr", "==", id))); return s.docs.map(d => d.data()); }
 // Push notifications: ask permission, get this phone's push token, save it under prefs/{uid}.tokens.
 export async function enablePush() {
   if (!("Notification" in window) || !("serviceWorker" in navigator)) throw new Error("This phone does not support notifications here. Add the app to the home screen first.");
