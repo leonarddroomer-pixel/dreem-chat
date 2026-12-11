@@ -10,6 +10,9 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      KS: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+      KSP: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
     defaults:
       run:
         working-directory: android-app
@@ -32,12 +35,37 @@ jobs:
           pip install --quiet --break-system-packages pillow
           python3 make_icons.py
       - run: npx cap sync android
+      - name: Version number (run number)
+        working-directory: android-app/android
+        run: |
+          sed -i "s/versionCode [0-9]*/versionCode ${{ github.run_number }}/; s/versionName \"[^\"]*\"/versionName \"1.0.${{ github.run_number }}\"/" app/build.gradle
+          grep -n "versionCode\|versionName" app/build.gradle
+      - name: Build signed release APK (v55)
+        if: ${{ env.KS != '' }}
+        working-directory: android-app/android
+        run: |
+          echo "$KS" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace \
+            -Pandroid.injected.signing.store.file="$RUNNER_TEMP/release.keystore" \
+            -Pandroid.injected.signing.store.password="$KSP" \
+            -Pandroid.injected.signing.key.alias=dreemchat \
+            -Pandroid.injected.signing.key.password="$KSP"
+          rm -f "$RUNNER_TEMP/release.keystore"
+      - uses: actions/upload-artifact@v5
+        if: ${{ env.KS != '' }}
+        with:
+          name: dreem-chat-apk
+          path: android-app/android/app/build/outputs/apk/release/app-release.apk
+          retention-days: 90
       - name: Build debug APK
+        if: ${{ env.KS == '' }}
         working-directory: android-app/android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --stacktrace
       - uses: actions/upload-artifact@v5
+        if: ${{ env.KS == '' }}
         with:
           name: dreem-chat-test-apk
           path: android-app/android/app/build/outputs/apk/debug/app-debug.apk
