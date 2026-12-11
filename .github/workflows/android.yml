@@ -44,7 +44,14 @@ jobs:
         if: ${{ env.KS != '' }}
         working-directory: android-app/android
         run: |
-          echo "$KS" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          # Tidy the pasted secret: drop spaces/line breaks and any words copied by mistake, keep the long base64 run.
+          printf '%s' "$KS" | tr -d ' \r\n\t' | grep -oE 'MII[A-Za-z0-9+/=]{1000,}' | head -1 > "$RUNNER_TEMP/ks.b64"
+          echo "key text length: $(wc -c < "$RUNNER_TEMP/ks.b64")"
+          base64 -d "$RUNNER_TEMP/ks.b64" > "$RUNNER_TEMP/release.keystore"
+          KSP=$(printf '%s' "$KSP" | tr -d ' \r\n\t')
+          FP=$(keytool -list -v -keystore "$RUNNER_TEMP/release.keystore" -storepass "$KSP" -alias dreemchat | grep -m1 'SHA1:' | awk '{print $2}')
+          echo "key SHA-1: $FP"
+          if [ "$FP" != "3F:F8:B9:DA:74:54:D2:54:98:A0:9F:75:FF:1E:E6:35:CC:83:59:10" ]; then echo "::error::The key or password in the GitHub secrets is not the dreem Chat key"; exit 1; fi
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon --stacktrace \
             -Pandroid.injected.signing.store.file="$RUNNER_TEMP/release.keystore" \
