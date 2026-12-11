@@ -134,12 +134,16 @@ export async function editMessage(chat, m, text, isLast) {
 export function chatTitle(c) {
   if (c.type === "self") return "📌 My reminders";
   if (c.type === "direct") {
+    // v54: someone else's private chat (owner view) shows both names, so it never looks like my own chat.
+    if (!(c.members || []).includes(state.user.uid)) return c.members.map(m => (state.staff[m]?.name || "?").split(" ")[0]).join(" ↔ ");
     const other = c.members.find(m => m !== state.user.uid) || state.user.uid;
     return state.staff[other]?.name || "Direct chat";
   }
   return c.name || "Group";
 }
-export const isUnread = c => !c.archived && c.lastAt && c.lastFrom !== state.user.uid && tsMs(c.lastAt) > (state.prefs.lastRead?.[c.id] || 0);
+export const isMine = c => (c.members || []).includes(state.user.uid);
+// v54: only chats I am in count as unread (the owner's view of other people's chats never shows a badge).
+export const isUnread = c => isMine(c) && !c.archived && c.lastAt && c.lastFrom !== state.user.uid && tsMs(c.lastAt) > (state.prefs.lastRead?.[c.id] || 0);
 export const isChatAdmin = c => isOwner() || (c.admins || []).includes(state.user.uid);
 
 export async function markRead(chatId) {
