@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "996759068285",
+    "project_id": "dreem-chat",
+    "storage_bucket": "dreem-chat.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:996759068285:android:5bf05cc57d194e23e4db14",
+        "android_client_info": {
+          "package_name": "com.dreemapps.teamchat"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDMNqNIZPDypM4QfD_u2HO3w-TG4ulOVXM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
