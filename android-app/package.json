@@ -1,11 +1,12 @@
 {
   "name": "dreem-chat-android",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Android shell (Capacitor) for dreem Team Chat. The app itself loads from GitHub Pages.",
   "dependencies": {
     "@capacitor/android": "^9.1.1",
-    "@capacitor/core": "^9.1.1"
+    "@capacitor/core": "^9.1.1",
+    "@capacitor/push-notifications": "^9.0.2"
   },
   "devDependencies": {
     "@capacitor/cli": "^9.1.1"
