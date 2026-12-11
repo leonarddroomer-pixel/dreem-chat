@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Connect Claude – dreem Team Chat</title>
+<style>
+  body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: #f3f5f2; margin: 0; color: #1d2a1f; }
+  .card { max-width: 420px; margin: 8vh auto; background: #fff; border-radius: 14px; padding: 24px; box-shadow: 0 2px 12px rgba(0,0,0,.08); }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  p { line-height: 1.45; margin: 8px 0; }
+  .small { font-size: 13px; color: #5b6b5e; }
+  label { display: block; margin: 12px 0 4px; font-weight: 600; font-size: 14px; }
+  select, input { width: 100%; box-sizing: border-box; padding: 10px; font-size: 16px; border: 1px solid #c9d3cb; border-radius: 8px; }
+  button { padding: 11px 16px; font-size: 16px; border-radius: 8px; border: 0; cursor: pointer; margin-top: 16px; }
+  .go { background: #2f6b3a; color: #fff; } .no { background: #e6ebe7; color: #1d2a1f; margin-left: 8px; }
+  ul { padding-left: 20px; } li { margin: 4px 0; }
+  .err { color: #a3261b; font-weight: 600; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Connect Claude to dreem Team Chat</h1>
+  <p id="msg">Loading…</p>
+  <div id="login" hidden>
+    <p class="small">Sign in as the owner. Only the owner can connect Claude for now.</p>
+    <label for="who">Name</label><select id="who"></select>
+    <label for="pin">PIN</label><input id="pin" type="password" inputmode="numeric" maxlength="6" autocomplete="current-password">
+    <button class="go" id="signin">Sign in</button>
+  </div>
+  <div id="ask" hidden>
+    <p>Claude will be able to <b>read</b>:</p>
+    <ul><li>to-dos (not anyone's private personal ones)</li><li>the planner, buy list and orders to ship</li><li>chats and recent messages (voice notes as text, photos as their caption)</li></ul>
+    <p class="small">Claude can't change anything, and never sees private notes, locations, photos or voice recordings. Every request is logged. You can remove the connector in Claude at any time.</p>
+    <button class="go" id="allow">Allow</button><button class="no" id="deny">Cancel</button>
+    <p class="small"><a href="#" id="out">Not the owner? Sign out</a></p>
+  </div>
+</div>
+<script type="module">
+import { firebaseConfig, API_URL, STAFF_EMAIL_DOMAIN, ORG_ID, SDK } from "./js/config.js";
+const { initializeApp } = await import(SDK + "/firebase-app.js");
+const { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } = await import(SDK + "/firebase-auth.js");
+const { getFirestore, collection, getDocs } = await import(SDK + "/firebase-firestore.js");
+const app = initializeApp(firebaseConfig), auth = getAuth(app), db = getFirestore(app);
+const $ = id => document.getElementById(id);
+const r = new URLSearchParams(location.search).get("r") || "";
+const say = (t, err) => { $("msg").textContent = t; $("msg").className = err ? "err" : ""; };
+if (!r) { say("Open this page from Claude (Settings › Connectors › Connect).", true); throw 0; }
+const info = await fetch(API_URL + "/authorize/info?r=" + encodeURIComponent(r)).then(x => x.json()).catch(() => ({ error: "Could not reach the server." }));
+if (info.error) { say(info.error, true); throw 0; }
+onAuthStateChanged(auth, async u => {
+  if (u) { say("Signed in. Allow Claude to read dreem Team Chat?"); $("login").hidden = true; $("ask").hidden = false; return; }
+  say("Sign in first.");
+  const s = await getDocs(collection(db, "orgs", ORG_ID, "loginNames"));
+  $("who").innerHTML = s.docs.map(d => ({ id: d.id, ...d.data() })).filter(x => x.active !== false)
+    .sort((a, b) => a.name.localeCompare(b.name)).map(x => `<option value="${x.id}">${x.name.replace(/</g, "&lt;")}</option>`).join("");
+  $("login").hidden = false; $("ask").hidden = true;
+});
+$("signin").onclick = async () => {
+  const id = $("who").value.trim().toLowerCase();
+  const email = (ORG_ID === "dreem" ? id : ORG_ID + "--" + id) + "@" + STAFF_EMAIL_DOMAIN;
+  try { await signInWithEmailAndPassword(auth, email, $("pin").value.trim()); }
+  catch (e) { say("That PIN didn't work.", true); }
+};
+async function send(ok) {
+  $("allow").disabled = $("deny").disabled = true;
+  say(ok ? "Connecting…" : "Cancelling…");
+  const idToken = ok && auth.currentUser ? await auth.currentUser.getIdToken(true) : "";
+  const res = await fetch(API_URL + "/authorize/approve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ r, ok, idToken }) })
+    .then(x => x.json()).catch(() => ({ error: "Could not reach the server." }));
+  if (res.redirect) { say(ok ? "Done – going back to Claude…" : "Cancelled – going back to Claude…"); location.href = res.redirect; return; }
+  say(res.error || "Something went wrong.", true);
+}
+$("out").onclick = e => { e.preventDefault(); signOut(auth); };
+$("allow").onclick = () => send(true);
+$("deny").onclick = () => send(false);
+</script>
+</body>
+</html>
