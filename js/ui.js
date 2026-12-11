@@ -8,6 +8,7 @@ const initials = n => String(n || "?").split(/\s+/).map(w => w[0]).join("").slic
 const h = html => { $app.innerHTML = html; };
 let view = { name: "boot" };
 let showArchived = false;
+let showOthers = false; // v54: owner – list of other people's chats
 let tasks = [], unsubTasks = null, taskScope = "mine", lists = [], unsubLists = null, listSel = "all", pfSel = "all";
 // Drawn icons (emoji look different on every phone).
 const ICON_MIC = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>`;
@@ -260,10 +261,15 @@ function chatListHtml(q) {
   const me = S.state.me, ql = q.trim().toLowerCase();
   const arch = S.state.chats.filter(c => c.archived);
   // v47e: the owner no longer sees other people's 📌 My reminders chats in the list (only his own).
-  let list = S.state.chats.filter(c => !c.archived && !(c.type === "self" && !(c.members || []).includes(S.state.user.uid))).concat(showArchived ? arch : []);
+  // v54: my list shows only chats I am in. The owner sees other people's chats on a separate "👁 Others' chats" view.
+  const base = S.state.chats.filter(c => !c.archived && !(c.type === "self" && !S.isMine(c)));
+  const others = base.filter(c => !S.isMine(c));
+  if (!others.length) showOthers = false;
+  let list = showOthers ? others : base.filter(S.isMine).concat(showArchived ? arch : []);
   if (ql) list = list.filter(c => S.chatTitle(c).toLowerCase().includes(ql));
   const openId = view.name === "chat" || view.name === "info" ? view.id : null;
-  return (list.length ? list.map(c => {
+  const othersTop = showOthers ? `<div class="row arch" data-so="0"><div class="av">←</div><div class="t"><div class="n">Back to my chats</div><div class="s">👁 Others' chats – read only for private chats</div></div></div>` : "";
+  return othersTop + (list.length ? list.map(c => {
     const un = S.isUnread(c), title = S.chatTitle(c);
     const notMember = !c.members.includes(me.uid);
     const last = c.lastText ? (c.lastFrom === me.uid ? "You: " : c.type === "group" ? (S.state.staff[c.lastFrom]?.name?.split(" ")[0] || "") + ": " : "") + c.lastText : (c.type === "group" ? "New group" : "New chat");
@@ -271,11 +277,13 @@ function chatListHtml(q) {
       <div class="t"><div class="n">${esc(title)}${c.archived ? '<span class="tag">archived</span>' : ""}${notMember ? '<span class="tag">owner view</span>' : ""}</div><div class="s">${esc(last)}</div></div>
       <div class="when">${when(S.tsMs(c.lastAt))}<br>${un ? '<span class="dot"></span>' : ""}</div></div>`;
   }).join("") : ql ? `<div class="pad small">No chat called “${esc(q)}”.</div>` : `<div class="pad small">No chats yet. Go to <b>People</b> to message someone${S.canCreateGroups() ? ", or tap ＋ to make a group" : ""}.</div>`)
-    + (!ql && S.isOwner() && arch.length ? `<div class="row arch" data-sa="1"><div class="av">🗄</div><div class="t"><div class="n">${showArchived ? "Hide" : "Show"} archived groups (${arch.length})</div></div></div>` : "");
+    + (!ql && !showOthers && others.length ? `<div class="row arch" data-so="1"><div class="av">👁</div><div class="t"><div class="n">Others' chats (${others.length})</div><div class="s">Chats you are not in – owner view</div></div></div>` : "")
+    + (!ql && !showOthers && S.isOwner() && arch.length ? `<div class="row arch" data-sa="1"><div class="av">🗄</div><div class="t"><div class="n">${showArchived ? "Hide" : "Show"} archived groups (${arch.length})</div></div></div>` : "");
 }
 function wireChatList(el, tab) {
   el.querySelectorAll("[data-c]").forEach(r => r.onclick = () => wide() ? go({ name: "chat", id: r.dataset.c, tab: "chats" }) : push({ name: "chat", id: r.dataset.c, tab }));
   const sa = el.querySelector("[data-sa]"); if (sa) sa.onclick = () => { showArchived = !showArchived; render(); };
+  el.querySelectorAll("[data-so]").forEach(r => r.onclick = () => { showOthers = r.dataset.so === "1"; render(); });
 }
 
 // ---------- PC / wide screen: WhatsApp Desktop style ----------
@@ -330,6 +338,8 @@ function drawIrrBanner() {
   el.innerHTML = irrBanner(view.id);
   const b = el.querySelector("#irrBan"); if (b) b.onclick = () => go({ name: "home", tab: "irr" });
 }
+// v54: someone else's one-to-one chat (owner view) is read only.
+const othersDm = c => c.type === "direct" && !S.isMine(c);
 function drawChat() {
   const c = S.state.chats.find(x => x.id === view.id);
   if (!c) { h(`<header><button id="bk">←</button><h1>Loading…</h1></header><main></main>`); document.getElementById("bk").onclick = () => history.back(); return; }
@@ -341,8 +351,9 @@ function drawChat() {
     <div class="upbar" id="upb" hidden><div id="upf"></div></div>
     <input type="file" id="fcam" accept="image/*" capture="environment" hidden><input type="file" id="fimg" accept="image/*" multiple hidden><input type="file" id="fdoc" hidden>
     ${c.archived ? `<div class="archbar">🗄 This group is archived – read only.${S.isOwner() ? " Restore it under ⓘ." : ""}</div>` : ""}
+    ${othersDm(c) ? `<div class="archbar">👁 This is ${esc(S.chatTitle(c).replace(" ↔ ", " and "))}'s private chat – you can read it, not write in it.</div>` : ""}
     <div class="rbar" id="rbar" hidden></div>
-    <div class="compose" id="cmp" ${c.archived ? "hidden" : ""}><button id="clip" class="x" title="Photo or file">${ICON_CLIP}</button><textarea id="tx" rows="1" placeholder="Message"></textarea><button id="sl" class="x" title="Send later" hidden>⏰</button><button id="sd" title="Voice note">${ICON_MIC}</button></div>
+    <div class="compose" id="cmp" ${c.archived || othersDm(c) ? "hidden" : ""}><button id="clip" class="x" title="Photo or file">${ICON_CLIP}</button><textarea id="tx" rows="1" placeholder="Message"></textarea><button id="sl" class="x" title="Send later" hidden>⏰</button><button id="sd" title="Voice note">${ICON_MIC}</button></div>
     <div class="schbar" id="schb" hidden></div>
     <div class="compose rec" id="rec" hidden><button id="rx" class="x" title="Cancel">✕</button><div class="rt"><span class="rdot"></span><span id="rtm">0:00</span><span class="small">Recording – tap ➤ to send</span></div><button id="rs" title="Send voice note">${ICON_SEND}</button></div>`);
   drawChatHeader();
