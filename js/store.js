@@ -732,8 +732,35 @@ export const deleteInstruction = id => deleteDoc(doc(icol(), id));
 export const markInstrRead = x => setDoc(doc(db, "orgs", ORG_ID, "instrReads", x.id + "_" + state.user.uid), { instr: x.id, uid: state.user.uid, revision: x.revision || 1, at: serverTimestamp() });
 export async function myInstrRead(x) { try { return (await getDoc(doc(db, "orgs", ORG_ID, "instrReads", x.id + "_" + state.user.uid))).data() || null; } catch (e) { return null; } }
 export async function instrReadBy(id) { const s = await getDocs(query(collection(db, "orgs", ORG_ID, "instrReads"), where("instr", "==", id))); return s.docs.map(d => d.data()); }
+// v53: inside the Android app (Capacitor) push goes through Android's own system. Its token is saved as "and:<token>"
+// so the server sends it a visible notification (browsers get data-only messages that sw.js shows).
+const nativePush = () => { try { return window.Capacitor?.isNativePlatform?.() ? window.Capacitor.Plugins?.PushNotifications || null : null; } catch (e) { return null; } };
+export const isNativeApp = () => { try { return !!window.Capacitor?.isNativePlatform?.(); } catch (e) { return false; } };
+let nativeTapSet = false;
+async function enableNativePush(P) {
+  let perm = await P.checkPermissions();
+  if (perm.receive !== "granted") perm = await P.requestPermissions();
+  if (perm.receive !== "granted") throw new Error("Notifications are off – allow them in the phone's Settings › Apps › dreem Chat › Notifications.");
+  try { await P.createChannel({ id: "dreem", name: "Messages", description: "Chat messages and to-dos", importance: 5, visibility: 1, vibration: true }); } catch (e) {}
+  if (!nativeTapSet) {
+    nativeTapSet = true;
+    P.addListener("pushNotificationActionPerformed", a => window.dispatchEvent(new CustomEvent("dreem-push-tap", { detail: a?.notification?.data || {} })));
+  }
+  const hs = [];
+  const token = await new Promise((res, rej) => {
+    let done = false; const fin = (f, v) => { if (!done) { done = true; f(v); } };
+    P.addListener("registration", t => fin(res, t.value)).then(h => hs.push(h));
+    P.addListener("registrationError", e => fin(rej, new Error("Push registration failed " + (e?.error || "")))).then(h => hs.push(h));
+    P.register().catch(e => fin(rej, e));
+    setTimeout(() => fin(rej, new Error("The phone gave no push token – check the internet and try again.")), 20000);
+  }).finally(() => hs.forEach(h => { try { h.remove(); } catch (e) {} }));
+  await setDoc(doc(db, "orgs", ORG_ID, "prefs", state.user.uid), { tokens: arrayUnion("and:" + token) }, { merge: true });
+  localStorage.setItem("dreemPush", "1");
+  return token;
+}
 // Push notifications: ask permission, get this phone's push token, save it under prefs/{uid}.tokens.
 export async function enablePush() {
+  const P = nativePush(); if (P) return enableNativePush(P);
   if (!("Notification" in window) || !("serviceWorker" in navigator)) throw new Error("This phone does not support notifications here. Add the app to the home screen first.");
   const p = await Notification.requestPermission();
   if (p !== "granted") throw new Error("Notifications are blocked in the phone settings.");
@@ -748,6 +775,7 @@ export async function enablePush() {
 }
 // Refresh the token quietly on each start if push was switched on before.
 export function refreshPush() {
+  const P = nativePush(); if (P) { enableNativePush(P).catch(() => {}); return; } // Android app: always registered
   try { if (localStorage.getItem("dreemPush") === "1" && Notification.permission === "granted") enablePush().catch(() => {}); } catch (e) {}
 }
 
