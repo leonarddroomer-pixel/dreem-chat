@@ -1924,6 +1924,13 @@ navigator.serviceWorker?.addEventListener("message", e => {
   if (e.data?.locate) return answerLocate();
   if (e.data?.chat) push({ name: "chat", id: e.data.chat, tab: "chats" });
 });
+// v53: a notification tapped in the Android app
+window.addEventListener("dreem-push-tap", e => {
+  const d = e.detail || {};
+  if (!S.state.me) return;
+  if (d.type === "locate") return answerLocate();
+  if (d.chatId) push({ name: "chat", id: d.chatId, tab: "chats" });
+});
 
 // ---------- location ----------
 function answerLocate() {
