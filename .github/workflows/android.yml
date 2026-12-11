@@ -26,7 +26,11 @@ jobs:
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
       - run: npm install --no-audit --no-fund
       - run: npx cap add android
-      # App icon: default for now (dreem icon to follow)
+      - name: Firebase config + dreem icons
+        run: |
+          cp google-services.json android/app/google-services.json
+          pip install --quiet --break-system-packages pillow
+          python3 make_icons.py
       - run: npx cap sync android
       - name: Build debug APK
         working-directory: android-app/android
