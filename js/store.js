@@ -745,7 +745,7 @@ async function enableNativePush(P) {
   let perm = await P.checkPermissions();
   if (perm.receive !== "granted") perm = await P.requestPermissions();
   if (perm.receive !== "granted") throw new Error("Notifications are off – allow them in the phone's Settings › Apps › dreem Chat › Notifications.");
-  try { await P.createChannel({ id: "dreem", name: "Messages", description: "Chat messages and to-dos", importance: 5, visibility: 1, vibration: true }); } catch (e) {}
+  try { await Promise.resolve(P.createChannel({ id: "dreem", name: "Messages", description: "Chat messages and to-dos", importance: 5, visibility: 1, vibration: true })); } catch (e) {}
   if (!nativeTapSet) {
     nativeTapSet = true;
     P.addListener("pushNotificationActionPerformed", a => window.dispatchEvent(new CustomEvent("dreem-push-tap", { detail: a?.notification?.data || {} })));
@@ -753,9 +753,9 @@ async function enableNativePush(P) {
   const hs = [];
   const token = await new Promise((res, rej) => {
     let done = false; const fin = (f, v) => { if (!done) { done = true; f(v); } };
-    P.addListener("registration", t => fin(res, t.value)).then(h => hs.push(h));
-    P.addListener("registrationError", e => fin(rej, new Error("Push registration failed " + (e?.error || "")))).then(h => hs.push(h));
-    P.register().catch(e => fin(rej, e));
+    Promise.resolve(P.addListener("registration", t => fin(res, t.value))).then(h => hs.push(h)); // v57: the app bridge returns the handle itself, not a promise
+    Promise.resolve(P.addListener("registrationError", e => fin(rej, new Error("Push registration failed " + (e?.error || ""))))).then(h => hs.push(h));
+    Promise.resolve().then(() => P.register()).catch(e => fin(rej, e));
     setTimeout(() => fin(rej, new Error("The phone gave no push token – check the internet and try again.")), 20000);
   }).finally(() => hs.forEach(h => { try { h.remove(); } catch (e) {} }));
   await setDoc(doc(db, "orgs", ORG_ID, "prefs", state.user.uid), { tokens: arrayUnion("and:" + token) }, { merge: true });
