@@ -1839,6 +1839,9 @@ function drawMe() {
     <label>New 6-digit PIN</label><input id="p" type="password" inputmode="numeric" maxlength="6">
     <button class="btn sec" id="cp">Change my PIN</button>
     ${S.isOwner() ? `<button class="btn sec" id="adm">⚙️ Admin – staff</button>` : ""}
+    ${S.isOwner() ? `<div class="small" style="margin:10px 0 4px">Products on this account (staff can only use a product that is on):</div>
+    <button class="btn sec" id="mchat" data-k="chat">${S.hasModule("chat") ? "💬 dreem Chat is ON – tap to switch off" : "💬 dreem Chat is OFF – tap to switch on"}</button>
+    <button class="btn sec" id="mclock" data-k="clock">${S.hasModule("clock") ? "⏱ dreem Clock is ON – tap to switch off" : "⏱ dreem Clock is OFF – tap to switch on"}</button>` : ""}
     ${S.canSeeReport() ? `<button class="btn sec" id="rpt">📊 Team report</button>` : ""}
     ${S.isFamily() ? "" : `<button class="btn sec" id="ins">📘 Work instructions</button>`}
     ${S.isManager() ? `<button class="btn sec" id="voc">📖 Word list for the AI</button>` : ""}
@@ -1854,6 +1857,12 @@ function drawMe() {
     <button class="btn red" id="so">Sign out</button><div class="err" id="e"></div></main>`);
   document.getElementById("bk").onclick = () => history.back();
   const adm = document.getElementById("adm"); if (adm) adm.onclick = () => go({ name: "home", tab: "admin" });
+  // v58: switch a product on or off for the whole account (owner only; the owner always keeps access).
+  document.querySelectorAll("#mchat,#mclock").forEach(bt => bt.onclick = async () => {
+    const k = bt.dataset.k, on = !S.hasModule(k), nm = k === "chat" ? "dreem Chat" : "dreem Clock";
+    if (!on && !confirm(`Switch ${nm} off for everyone except you? Their data stays; they just can't open it until you switch it on again.`)) return;
+    try { await S.setModule(k, on); toast(`${nm} ${on ? "on" : "off"}`); render(); } catch (e) { toast(friendly(e)); }
+  });
   document.getElementById("cp").onclick = async () => { try { await S.changeMyPin(val("p")); toast("PIN changed"); } catch (e) { document.getElementById("e").textContent = friendly(e.code?.includes("requires-recent-login") ? { message: "Sign out and in again, then change your PIN." } : e); } };
   document.getElementById("nt").onclick = () => askNotify(true);
   const rpt = document.getElementById("rpt"); if (rpt) rpt.onclick = () => push({ name: "report" });
