@@ -1009,6 +1009,30 @@ async function talkRun() {
 
 // v37: print the open to-dos shown (own window, so the browser adds no address bar text). Grouped by person when
 // more than one person is in the list; tick boxes, due date, from / with, and a "Checked by" line.
+// v59: printing. A new window + print() froze some phones (Eric, 12/12: he had to switch the phone off). On phones and
+// inside the Android app the page now opens in an overlay with "Print" and "Close", so there is always a way out;
+// on computers it still opens its own window (no address bar text on the paper).
+function printOut(html) {
+  const phone = S.isNativeApp() || matchMedia("(pointer: coarse)").matches || matchMedia("(display-mode: standalone)").matches;
+  if (!phone) {
+    const w = window.open("", "_blank"); if (!w) return toast("Allow pop-ups for this app to print");
+    w.document.write(html); w.document.close(); setTimeout(() => { w.focus(); w.print(); }, 300);
+    return;
+  }
+  document.getElementById("prOv")?.remove();
+  const ov = document.createElement("div"); ov.id = "prOv";
+  ov.style.cssText = "position:fixed;inset:0;z-index:99999;background:#fff;display:flex;flex-direction:column";
+  ov.innerHTML = `<div style="display:flex;gap:8px;padding:8px;border-bottom:1px solid #ddd;background:#f4f4f4">
+    <button class="btn" id="prGo" style="flex:1;margin:0">🖨 Print / save as PDF</button><button class="btn sec" id="prX" style="flex:0 0 auto;width:auto;margin:0">✕ Close</button></div>
+    <iframe id="prF" title="Print preview" style="flex:1;border:0;width:100%;background:#fff"></iframe>`;
+  document.body.appendChild(ov);
+  const f = ov.querySelector("#prF"); f.srcdoc = html;
+  ov.querySelector("#prX").onclick = () => ov.remove();
+  ov.querySelector("#prGo").onclick = () => {
+    if (S.isNativeApp()) return toast("Printing doesn't work inside the phone app yet – open dreem Chat on a computer to print.");
+    try { f.contentWindow.focus(); f.contentWindow.print(); } catch (e) { toast("This phone can't print from here – use a computer."); }
+  };
+}
 function printTodos(list, title) {
   const nm = u => S.state.staff[u]?.name || "?", td = S.today();
   const by = {}; list.forEach(t => (by[t.assignee] ||= []).push(t));
@@ -1022,9 +1046,7 @@ function printTodos(list, title) {
     <h1>${esc(title)}</h1><div class="m">dreem Chat · printed ${new Date().toLocaleString([], { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })} · ${list.length} open</div>
     ${groups.map(g => `${groups.length > 1 ? `<h2>${esc(nm(g))} (${by[g].length})</h2>` : ""}<table><tr><th></th><th>To-do</th><th>By</th><th>From</th></tr>${rows(by[g])}</table>`).join("") || "<p>Nothing open.</p>"}
     <div class="sig">Checked by: ______________________ &nbsp; Date: ____________</div></body></html>`;
-  const w = window.open("", "_blank");
-  if (!w) return toast("Allow pop-ups for this app to print");
-  w.document.write(html); w.document.close(); w.focus(); setTimeout(() => w.print(), 300);
+  printOut(html);
 }
 
 // ---------- calendar (v36) ----------
@@ -1198,7 +1220,7 @@ function drawTodo(m) {
         ${t.status === "open" && t.doneHint && S.canTick(t) ? `<div class="dhint">✅ Looks done – you replied on the email${t.doneHint.replied ? " (" + esc(t.doneHint.replied) + ")" : ""}. <button class="mini" data-dhy="${t.id}">Tick off</button>${S.isOwner() ? `<button class="mini no" data-dhn="${t.id}">Not yet</button>` : ""}</div>` : ""}</div>
       ${t.status === "open" && t.assignee === me.uid && t.createdBy !== me.uid && !t.ackAt ? `<button class="mini" data-ack="${t.id}">Got it</button>` : ""}
       ${(t.people || []).some(u => u !== me.uid) ? `<button class="mini rpl" data-rpl="${t.id}" title="Reply about this to-do">💬</button>` : ""}
-      ${t.status === "open" && S.canTick(t) && !t.private ? `<button class="mini rpl" data-inv="${t.id}" title="Who else is involved">👥</button>` : ""}
+      ${t.status === "open" && S.canTick(t) && !t.private ? `<button class="mini rpl" data-inv="${t.id}" title="${S.isOwner() ? "Change this to-do (words, who, date, who else)" : "Who else is involved"}">${S.isOwner() ? "✏️" : "👥"}</button>` : ""}
       ${showPf && t.status === "open" ? `<div class="pfbox ${t.pfCheck ? "chk" : ""}">${t.pfCheck ? '<span class="small">AI:</span>' : ""}<select data-pf="${t.id}" title="Portfolio">${S.PORTFOLIOS.map(([k, l]) => `<option value="${k}" ${pfOf(t) === k ? "selected" : ""}>${l}</option>`).join("")}</select>${t.pfCheck ? `<button class="mini" data-pfok="${t.id}" title="Yes, this portfolio">✓</button>` : ""}</div>` : ""}</div>`;
   };
   const nm = u => S.state.staff[u]?.name || "?";
@@ -1347,8 +1369,7 @@ function printInstr(i, lang) {
     ["Work Instruction", "Work Instruction: Check", "Ref no", "Date", "Block", "Supervisor", "Activity", "Start time", "End time", "# People", "Target", "Operation description", "General information", "Tools required", "Comments", "Check 1", "Check 2", "Check 3", "General comment", "Production manager"];
   const head = `<table class="h"><tr><th>${L[2]}</th><td>${esc(i.ref || "")}</td><th>${L[3]}</th><td></td></tr><tr><th>${L[4]}</th><td>${esc((i.blocks || []).join(", ") || "")}</td><th>${L[5]}</th><td></td></tr><tr><th>${L[6]}</th><td>${esc(i.activity || ty?.label || "")}</td><th>${L[9]}</th><td></td></tr><tr><th>${L[7]}</th><td></td><th>${L[10]}</th><td></td></tr><tr><th>${L[8]}</th><td></td><th></th><td></td></tr></table>`;
   const notes = Object.entries(i.blockNotes || {});
-  const w = window.open("", "_blank"); if (!w) return toast("Allow pop-ups to print");
-  w.document.write(`<!doctype html><title>${esc(i.title)}</title><style>@page{size:A4;margin:14mm}body{font:12px system-ui;margin:0}h2{font-size:16px;margin:0 0 8px}table{border-collapse:collapse;width:100%;margin-bottom:10px}td,th{border:1px solid #888;padding:5px;text-align:left;vertical-align:top}table.h th{width:16%;background:#f1f1f1}.pg{page-break-after:always}.ln{border-bottom:1px solid #999;height:22px}.c{width:13%}</style>
+  printOut(`<!doctype html><title>${esc(i.title)}</title><style>@page{size:A4;margin:14mm}body{font:12px system-ui;margin:0}h2{font-size:16px;margin:0 0 8px}table{border-collapse:collapse;width:100%;margin-bottom:10px}td,th{border:1px solid #888;padding:5px;text-align:left;vertical-align:top}table.h th{width:16%;background:#f1f1f1}.pg{page-break-after:always}.ln{border-bottom:1px solid #999;height:22px}.c{width:13%}</style>
     <div class="pg"><h2>${L[0]}: ${esc(f?.name || "")} – ${esc(i.title)}</h2>${head}
     <h3>${L[11]}</h3><ol>${steps.map(s => `<li>${esc(s)}</li>`).join("")}</ol>
     ${notes.length ? `<h3>${af ? "Per boord" : "Per block"}</h3>${notes.map(([b, n]) => `<div><b>${esc(b)}</b>: ${esc(n)}</div>`).join("")}` : ""}
@@ -1359,7 +1380,6 @@ function printInstr(i, lang) {
     <div><h2>${L[1]}: ${esc(i.title)}</h2>${head}
     <table><tr><th>${L[11]}</th><th class="c">${L[15]}</th><th class="c">${L[16]}</th><th class="c">${L[17]}</th></tr>${steps.map(s => `<tr><td>${esc(s)}</td><td></td><td></td><td></td></tr>`).join("")}</table>
     <h3>${L[18]}</h3><div class="ln"></div><div class="ln"></div><p>${L[19]}: ______________________ &nbsp; ${L[3]}: ____________</p></div>`);
-  w.document.close(); w.focus(); w.print();
 }
 function drawInstrEdit() {
   if (!S.isManager()) return history.back();
@@ -1487,16 +1507,27 @@ function drawInvolve() {
   if (!t) { history.back(); return; }
   const me = S.state.me.uid;
   const people = Object.values(S.state.staff).filter(p => p && p.active && p.uid !== t.assignee).sort((a, b) => a.name.localeCompare(b.name));
-  h(`<header><button id="bk">←</button><h1>Who's involved</h1></header><main class="pad">
-    <div class="small" style="margin-bottom:8px">${esc(t.text)}</div>
-    <div><b>Responsible:</b> ${esc(t.assignee === me ? "You" : S.state.staff[t.assignee]?.name || "?")}</div>
+  // v59: the owner may also change the words, who is responsible and the date.
+  const own = S.isOwner(), all = Object.values(S.state.staff).filter(p => p && p.active).sort((a, b) => a.name.localeCompare(b.name));
+  h(`<header><button id="bk">←</button><h1>${own ? "Change this to-do" : "Who's involved"}</h1></header><main class="pad">
+    ${own ? `<label>To-do</label><textarea id="ttx" rows="3" style="width:100%;padding:10px;font:inherit;border:1px solid #ccc;border-radius:8px">${esc(t.text)}</textarea>
+    <label>Responsible – one person who owns the outcome</label><select id="tas">${all.map(p => `<option value="${p.uid}" ${p.uid === t.assignee ? "selected" : ""}>${esc(p.uid === me ? "Me (" + p.name + ")" : p.name)}</option>`).join("")}</select>
+    <label>Due date (empty = no date)</label><input id="tdu" type="date" value="${esc(t.due || "")}" style="width:100%;padding:10px;font:inherit;border:1px solid #ccc;border-radius:8px">
+    <div class="small" style="margin:4px 0 8px">Made by ${esc(t.createdBy === me ? "you" : S.state.staff[t.createdBy]?.name || "?")}. A new responsible person gets a notification.</div>`
+    : `<div class="small" style="margin-bottom:8px">${esc(t.text)}</div>
+    <div><b>Responsible:</b> ${esc(t.assignee === me ? "You" : S.state.staff[t.assignee]?.name || "?")}</div>`}
     <label>Also involved – they see it, get told and can reply, but only the responsible person ticks it off</label>
     <div class="invl" id="ti">${people.map(p => `<label class="chk"><input type="checkbox" value="${p.uid}" ${(t.involved || []).includes(p.uid) ? "checked" : ""}>${esc(p.uid === me ? "Me" : p.name)}</label>`).join("")}</div>
     <button class="btn" id="go">Save</button><div class="err" id="e"></div></main>`);
   document.getElementById("bk").onclick = () => history.back();
   document.getElementById("go").onclick = async ev => {
     ev.target.disabled = true;
-    try { await S.setInvolved(t, [...document.querySelectorAll("#ti input:checked")].map(i => i.value)); toast("Saved"); history.back(); }
+    const inv = [...document.querySelectorAll("#ti input:checked")].map(i => i.value);
+    try {
+      if (S.isOwner()) await S.ownerEditTask(t, { text: document.getElementById("ttx").value, assignee: document.getElementById("tas").value, due: document.getElementById("tdu").value, involved: inv });
+      else await S.setInvolved(t, inv);
+      toast("Saved"); history.back();
+    }
     catch (e) { document.getElementById("e").textContent = friendly(e); ev.target.disabled = false; }
   };
 }
@@ -2102,9 +2133,7 @@ function reportHtml(r, forPrint) {
     <h3>Overdue and not seen</h3>${od}</div>`;
 }
 function printReport(r) {
-  const w = window.open("", "_blank"); if (!w) return toast("Allow pop-ups to print.");
-  w.document.write(`<!doctype html><html><head><title>Team report ${esc(r.from)} – ${esc(r.to)}</title><style>body{font:12px system-ui,sans-serif;margin:16px}h1{font-size:18px;margin:0 0 6px}h3{font-size:14px;margin:16px 0 6px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #bbb;padding:3px 5px;text-align:left}th{background:#eee}.small{color:#444}@page{margin:12mm}</style></head><body><h1>dreem Team report</h1>${reportHtml(r, true)}<p style="margin-top:20px">Checked by: ____________________ &nbsp; Date: ____________</p></body></html>`);
-  w.document.close(); setTimeout(() => { w.focus(); w.print(); }, 300);
+  printOut(`<!doctype html><html><head><title>Team report ${esc(r.from)} – ${esc(r.to)}</title><style>body{font:12px system-ui,sans-serif;margin:16px}h1{font-size:18px;margin:0 0 6px}h3{font-size:14px;margin:16px 0 6px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #bbb;padding:3px 5px;text-align:left}th{background:#eee}.small{color:#444}@page{margin:12mm}</style></head><body><h1>dreem Team report</h1>${reportHtml(r, true)}<p style="margin-top:20px">Checked by: ____________________ &nbsp; Date: ____________</p></body></html>`);
 }
 
 // ---------- v38: Planner – home and setup screens ----------
@@ -2235,9 +2264,7 @@ function drawPlanHours(pb, f, r) {
   document.getElementById("hwp").onclick = () => { planWeek--; render(); };
   document.getElementById("hwn").onclick = () => { planWeek++; render(); };
   document.getElementById("hpr").onclick = () => {
-    const w = window.open("", "_blank"); if (!w) return toast("Allow pop-ups to print");
-    w.document.write(`<!doctype html><title>Week report ${from}</title><style>body{font:13px system-ui;margin:20px}table{border-collapse:collapse;width:100%;margin-bottom:12px}td,th{border:1px solid #bbb;padding:4px 6px;text-align:center}.sect{font-weight:700;margin:12px 0 4px}.small{font-size:11px;color:#555}</style><h2>${esc(f.name)} – week ${dayLabel(from)} to ${dayLabel(to)}</h2>${document.getElementById("hrep").innerHTML}<p class="small">Printed ${new Date().toLocaleString("en-ZA")}</p>`);
-    w.document.close(); w.focus(); w.print();
+    printOut(`<!doctype html><title>Week report ${from}</title><style>body{font:13px system-ui;margin:20px}table{border-collapse:collapse;width:100%;margin-bottom:12px}td,th{border:1px solid #bbb;padding:4px 6px;text-align:center}.sect{font-weight:700;margin:12px 0 4px}.small{font-size:11px;color:#555}</style><h2>${esc(f.name)} – week ${dayLabel(from)} to ${dayLabel(to)}</h2>${document.getElementById("hrep").innerHTML}<p class="small">Printed ${new Date().toLocaleString("en-ZA")}</p>`);
   };
   const inp = document.getElementById("tmsf");
   if (inp) inp.onchange = async () => {
@@ -2788,13 +2815,11 @@ function drawPlanGrid(pb, f, r) {
       if (!t.id && !pjobs.some(j => !j.team && (j.anytime || days.some(d => S.planDays(j, f).includes(d))))) continue;
       rowsHtml += `<tr><th>${esc(t.name)}${t.id ? `<div class="s">${t.people || 0} people</div>` : ""}</th>${tds}<td>${cell(any)}</td></tr>`;
     }
-    const w = window.open("", "_blank"); if (!w) return toast("Allow pop-ups to print");
-    w.document.write(`<!doctype html><title>Week plan ${days[0]}</title><style>@page{size:A4 landscape;margin:10mm}body{font:11px system-ui;margin:0}h2{margin:0 0 6px;font-size:16px}table{border-collapse:collapse;width:100%;table-layout:fixed}td,th{border:1px solid #999;padding:3px;vertical-align:top;text-align:left}thead th{background:#eee}tbody th{width:90px}.j{margin-bottom:4px;padding-bottom:3px;border-bottom:1px dotted #ccc}.j:last-child{border-bottom:0}.d{color:#777}.bx{display:inline-block;width:10px;height:10px;border:1px solid #333;margin-right:4px;font-size:9px;line-height:10px;text-align:center}.s{font-size:10px;color:#555}.foot{margin-top:8px;font-size:10px;color:#555}</style>
+    printOut(`<!doctype html><title>Week plan ${days[0]}</title><style>@page{size:A4 landscape;margin:10mm}body{font:11px system-ui;margin:0}h2{margin:0 0 6px;font-size:16px}table{border-collapse:collapse;width:100%;table-layout:fixed}td,th{border:1px solid #999;padding:3px;vertical-align:top;text-align:left}thead th{background:#eee}tbody th{width:90px}.j{margin-bottom:4px;padding-bottom:3px;border-bottom:1px dotted #ccc}.j:last-child{border-bottom:0}.d{color:#777}.bx{display:inline-block;width:10px;height:10px;border:1px solid #333;margin-right:4px;font-size:9px;line-height:10px;text-align:center}.s{font-size:10px;color:#555}.foot{margin-top:8px;font-size:10px;color:#555}</style>
       <h2>${esc(f.name)} – week plan ${dayLabel(days[0])} – ${dayLabel(days[days.length - 1])}</h2>
       <table><thead><tr><th style="width:90px">Team</th>${days.map(d => `<th>${dayLabel(d)}</th>`).join("")}<th>When there is time</th></tr></thead><tbody>${rowsHtml}</tbody></table>
       ${waiting.length ? `<p><b>Job list – not on a day yet:</b> ${waiting.map(j => esc(j.title)).join(" · ")}</p>` : ""}
       <div class="foot">Checked by: ______________________ &nbsp; Printed ${new Date().toLocaleString("en-ZA")}</div>`);
-    w.document.close(); w.focus(); w.print();
   };
   pb.querySelectorAll("[data-pj]").forEach(e => e.onclick = () => r.plan && push({ name: "planJob", tab: "plan", jobId: e.dataset.pj }));
   const qa = document.getElementById("pgqa");
