@@ -403,6 +403,21 @@ export async function setInvolved(t, involved) {
   await updateDoc(doc(db, "orgs", ORG_ID, "tasks", t.id), { involved: inv, people: [...new Set([t.createdBy, t.assignee, ...inv])] });
   if (added.length) callApi("taskPush", { taskId: t.id, only: added }).catch(() => {});
 }
+// v59: the owner may change any to-do – the words, who is responsible, the date and who else is involved.
+// The new responsible person is told by push; the old one drops off unless they made it or stay involved.
+export async function ownerEditTask(t, { text, assignee, due, involved }) {
+  if (!isOwner()) throw new Error("Only the owner can change someone else's to-do.");
+  text = String(text || "").trim(); if (!text) throw new Error("Write what needs to be done.");
+  const inv = [...new Set(involved || [])].filter(u => u && u !== assignee);
+  const keep = (t.people || []).filter(u => u !== t.assignee && u !== t.createdBy && !(t.involved || []).includes(u)); // e.g. shared-list people
+  const people = [...new Set([t.createdBy, assignee, ...inv, ...keep])];
+  await updateDoc(doc(db, "orgs", ORG_ID, "tasks", t.id), {
+    text: text.slice(0, 500), assignee, due: due || "", involved: inv, people,
+    editedAt: serverTimestamp(), editedBy: state.user.uid
+  });
+  const told = [...new Set([assignee !== t.assignee ? assignee : null, ...inv.filter(u => !(t.involved || []).includes(u))])].filter(u => u && u !== state.user.uid);
+  if (told.length) callApi("taskPush", { taskId: t.id, only: told }).catch(() => {});
+}
 export async function createTask({ chat, msgId, text, assignee, due, listId, portfolio, involved, email }) {
   const uid = state.user.uid, fam = isFamily(), own = ownerUid();
   text = text.trim(); if (!text) throw new Error("Write what needs to be done.");
