@@ -37,6 +37,13 @@ export const emailFor = staffId => {
 };
 const cleanId = s => String(s || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
 export const isOwner = () => state.me?.role === "owner";
+// v58: is a product switched on for this account? (orgs/{org}.modules; missing = on). Only the owner changes it.
+export const hasModule = k => (state.modules || {})[k] !== false;
+export async function setModule(k, on) {
+  const m = { ...(state.modules || {}), [k]: !!on };
+  await updateDoc(doc(db, "orgs", ORG_ID), { modules: m, modulesAt: serverTimestamp(), modulesBy: state.user.uid });
+  state.modules = m;
+}
 // Managers (and the owner) can see everyone's to-do list.
 export const isManager = () => isOwner() || state.me?.role === "manager";
 export const canCreateGroups = () => isOwner() || !!state.me?.canCreateGroups;
@@ -87,6 +94,11 @@ export function watchAuth(cb) {
     try { meSnap = await getDoc(doc(db, "orgs", ORG_ID, "staff", user.uid)); } catch (e) { return cb({ error: e }); }
     if (!meSnap.exists() || meSnap.data().active === false) { await signOut(auth); return cb({ error: new Error("This account is not active.") }); }
     state.me = { uid: user.uid, ...meSnap.data() };
+    // v58 (12 Dec 2026): products per account (orgs/{org}.modules – chat / clock); a missing switch counts as on.
+    // The owner always gets in, so he can switch a product back on.
+    let mods = {}; try { mods = (await getDoc(doc(db, "orgs", ORG_ID))).data()?.modules || {}; } catch (e) { /* offline: assume on */ }
+    state.modules = mods;
+    if (mods.chat === false && state.me.role !== "owner") { await signOut(auth); return cb({ error: new Error("dreem Chat is not switched on for this account. Ask the owner.") }); }
     startAll();
     cb(state.me);
   });
