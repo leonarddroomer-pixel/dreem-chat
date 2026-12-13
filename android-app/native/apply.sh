@@ -13,4 +13,16 @@ grep -n "LOCATION\|DreemApp" "$M"
 G=android/app/build.gradle
 sed -i '0,/^dependencies {/s//dependencies {\n    implementation "androidx.work:work-runtime:2.10.0"\n    implementation "com.google.android.gms:play-services-location:21.3.0"/' "$G"
 grep -n "work-runtime\|play-services-location" "$G"
+P=android/app/proguard-rules.pro
+cat >> "$P" <<'KEEP'
+
+# v61b (13/12): 1.0.17 and 1.0.25 closed on start on Arrie's Samsung: the release build's shrinker (R8) removed
+# WorkManager's database constructor (NoSuchMethodException WorkDatabase_Impl.<init>). Keep WorkManager, Room and our own code.
+-keep class androidx.work.** { *; }
+-keep class androidx.room.** { *; }
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keep class * extends androidx.work.ListenableWorker { *; }
+-keep class com.dreemapps.teamchat.** { *; }
+KEEP
+tail -8 "$P"
 ls "$J"
