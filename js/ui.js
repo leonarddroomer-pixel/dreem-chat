@@ -547,7 +547,7 @@ function drawMessages(list) {
     const fwd = m.fwd ? `<div class="fwd">↪ Forwarded</div>` : "";
     const quote = m.reply ? `<div class="rq" data-jump="${esc(m.reply.id)}"><b>${esc(nameOf(m.reply.from))}</b><span>${esc(m.reply.text)}</span></div>` : "";
     out += `<div class="b ${mine ? "me" : ""}" data-mid="${m.id}">${!mine && c?.type === "group" ? `<div class="who">${esc(S.state.staff[m.from]?.name || "")}</div>` : ""}${fwd}${quote}${body}
-      ${taskLine(m)}<div class="meta">${m.editedAt ? '<span class="edt">edited</span> ' : ""}${ms_ ? new Date(ms_).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""} ${mine && c ? ticks(c, m) : ""}</div></div>`;
+      ${taskLine(m)}${doneLine(m)}<div class="meta">${m.editedAt ? '<span class="edt">edited</span> ' : ""}${ms_ ? new Date(ms_).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""} ${mine && c ? ticks(c, m) : ""}</div></div>`;
     // AI suggestion: shown to everyone in the chat; anyone can add it (for anyone, via "Change") or dismiss it.
     const sg = suggestions.find(x => x.msgId === m.id);
     if (sg) out += `<div class="sug ${mine ? "" : "them"}" data-sg="${sg.id}"><div>💡 Suggested to-do for <b>${esc(sg.assignee ? (sg.assignee === me ? "me" : S.state.staff[sg.assignee]?.name || "?") : "?")}</b>${sg.due && sg.due !== S.today() ? " by " + esc(sg.due) : " today"}${sg.block ? " · " + esc(sg.block) : ""}:<br>${esc(sg.text)}</div>
@@ -562,6 +562,15 @@ function drawMessages(list) {
       else if (b.dataset.a === "no") await S.dismissSuggestion(sg);
       else push({ name: "newTask", chatId: view.id, msgId: sg.msgId, text: sg.text, assignee: sg.assignee, due: sg.due, sgId: sg.id, tab: "chats" });
     } catch (e) { toast(friendly(e)); }
+  });
+  // v62: "looks done" reminders carry their to-dos – tick off (or keep open) right in the message.
+  ms.querySelectorAll("[data-dtd]").forEach(b => b.onclick = async ev => {
+    ev.stopPropagation(); const t = tasks.find(x => x.id === b.dataset.dtd); if (!t) return; b.disabled = true;
+    try { await S.setTaskDone(t, true); undoBar("Done ✓ " + t.text.slice(0, 40), () => S.setTaskDone(t, false)); } catch (e) { toast(friendly(e)); b.disabled = false; }
+  });
+  ms.querySelectorAll("[data-dtn]").forEach(b => b.onclick = async ev => {
+    ev.stopPropagation(); const t = tasks.find(x => x.id === b.dataset.dtn); if (!t) return; b.disabled = true;
+    try { await S.clearDoneHint(t); toast("Kept open"); } catch (e) { toast(friendly(e)); b.disabled = false; }
   });
   ms.querySelectorAll("[data-ackm]").forEach(b => b.onclick = async ev => {
     ev.stopPropagation(); b.disabled = true;
@@ -739,6 +748,18 @@ function describeFiles(items, first) {
 }
 
 // Under a "📌 To-do for…" message: the person it is for taps "Got it"; the sender sees "✓ seen".
+// v62: a "looks done" reminder lists its to-dos (m.doneTasks = [{id, text}]); each gets Mark as done / Not yet, or shows what happened.
+function doneLine(m) {
+  if (!Array.isArray(m.doneTasks) || !m.doneTasks.length) return "";
+  return `<div class="dtl">${m.doneTasks.map(d => {
+    const t = tasks.find(x => x.id === d.id), txt = esc((t && t.text) || d.text || "");
+    if (!t) return `<div class="dtr"><span>${txt}</span><span class="small">not in your list</span></div>`;
+    if (t.status === "done") return `<div class="dtr ok"><span>✓ ${txt}</span><span class="small">done</span></div>`;
+    if (!t.doneHint) return `<div class="dtr"><span>${txt}</span><span class="small">kept open</span></div>`;
+    return `<div class="dtr"><span>${txt}</span>${S.canTick(t) ? `<span><button class="mini" data-dtd="${t.id}">✅ Mark as done</button><button class="mini no" data-dtn="${t.id}">Not yet</button></span>` : ""}</div>`;
+  }).join("")}</div>`;
+}
+
 function taskLine(m) {
   if (!m.taskId) return "";
   const t = tasks.find(x => x.id === m.taskId), me = S.state.me.uid;
