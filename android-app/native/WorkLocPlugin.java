@@ -103,6 +103,15 @@ public class WorkLocPlugin extends Plugin {
         status(call);
     }
 
+    // v61: only for the crash check on the virtual phone – makes the app crash on purpose to prove the crash reporter.
+    @PluginMethod
+    public void testCrash(PluginCall call) {
+        call.resolve();
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+            throw new RuntimeException("dreem crash-report test (virtual phone)");
+        }, 500);
+    }
+
     static Constraints netOn() {
         return new Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build();
     }
