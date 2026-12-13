@@ -34,6 +34,14 @@ jobs:
       - name: Build debug APK
         working-directory: android-app/android
         run: ./gradlew assembleDebug --no-daemon
+      - name: Build release APK too (shrunk by R8, like the phones get) – signed with a throwaway test key
+        working-directory: android-app/android
+        run: |
+          keytool -genkeypair -keystore "$RUNNER_TEMP/ci.jks" -storepass android -keypass android -alias ci -keyalg RSA -keysize 2048 -validity 365 -dname "CN=dreem crash check"
+          ./gradlew assembleRelease --no-daemon \
+            -Pandroid.injected.signing.store.file="$RUNNER_TEMP/ci.jks" -Pandroid.injected.signing.store.password=android \
+            -Pandroid.injected.signing.key.alias=ci -Pandroid.injected.signing.key.password=android
+          ls -la app/build/outputs/apk/release/
       - name: Let the emulator use KVM
         working-directory: .
         run: |
@@ -60,6 +68,17 @@ jobs:
             adb logcat -d -b crash > crash.txt || true
             adb logcat -d > log.txt || true
             echo "===== CRASH ====="; cat crash.txt; echo "===== APP LINES ====="; grep -E "AndroidRuntime|FATAL|dreemapps|Capacitor|WorkManager" log.txt | tail -150 || true
+            adb uninstall com.dreemapps.teamchat
+            adb install -r android/app/build/outputs/apk/release/app-release.apk
+            adb logcat -c
+            adb shell monkey -p com.dreemapps.teamchat -c android.intent.category.LAUNCHER 1
+            sleep 25
+            adb shell monkey -p com.dreemapps.teamchat -c android.intent.category.LAUNCHER 1
+            sleep 10
+            adb logcat -d -b crash > crash-release.txt || true
+            echo "===== RELEASE BUILD CRASH (empty = good) ====="; cat crash-release.txt
+            if grep -q "com.dreemapps.teamchat" crash-release.txt; then echo "RELEASE BUILD CRASHED"; exit 1; fi
+            echo "RELEASE BUILD OPENS OK"
       - uses: actions/upload-artifact@v5
         if: always()
         with:
@@ -67,4 +86,5 @@ jobs:
           path: |
             android-app/crash.txt
             android-app/log.txt
+            android-app/crash-release.txt
           retention-days: 7
