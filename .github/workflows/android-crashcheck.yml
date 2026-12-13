@@ -28,18 +28,8 @@ jobs:
       - run: npm install --no-audit --no-fund
       - run: npx cap add android
       - run: cp google-services.json android/app/google-services.json
-      - name: Work-phone location – same step as the release build
-        run: |
-          J=android/app/src/main/java/com/dreemapps/teamchat
-          ls -la $J
-          mkdir -p $J
-          cp native/MainActivity.java native/WorkLocPlugin.java native/LocWorker.java $J/
-          M=android/app/src/main/AndroidManifest.xml
-          sed -i 's#<application#<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />\n    <uses-feature android:name="android.hardware.location.gps" android:required="false" />\n\n    <application#' $M
-          G=android/app/build.gradle
-          sed -i '0,/^dependencies {/s//dependencies {\n    implementation "androidx.work:work-runtime:2.10.0"\n    implementation "com.google.android.gms:play-services-location:21.3.0"/' $G
-          cat $M
-          sed -n '/^dependencies {/,/^}/p' $G
+      - name: App's own Android code – same script as the release build
+        run: sh native/apply.sh
       - run: npx cap sync android
       - name: Build debug APK
         working-directory: android-app/android
@@ -64,7 +54,9 @@ jobs:
             sleep 30
             adb forward tcp:9222 localabstract:webview_devtools_remote_$(adb shell pidof com.dreemapps.teamchat | tr -d '\r ')
             node test/cdp.mjs || true
-            sleep 5
+            sleep 8
+            adb shell monkey -p com.dreemapps.teamchat -c android.intent.category.LAUNCHER 1
+            sleep 15
             adb logcat -d -b crash > crash.txt || true
             adb logcat -d > log.txt || true
             echo "===== CRASH ====="; cat crash.txt; echo "===== APP LINES ====="; grep -E "AndroidRuntime|FATAL|dreemapps|Capacitor|WorkManager" log.txt | tail -150 || true
