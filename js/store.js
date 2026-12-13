@@ -857,6 +857,25 @@ export function startLocationSharing() {
   document.addEventListener("visibilitychange", go);
   clearInterval(locTimer); locTimer = setInterval(go, 15 * 60 * 1000);
 }
+// v60: work-phone location in the background (Android app only, Policy M-2). After the person agrees, the phone's own
+// task (WorkLoc plugin) sends the position about every 15 minutes between 05:00 and 20:00, also when the app is closed.
+// The server keeps only the latest position; "Stop" ends it at once (the phone's next send is refused and it switches off).
+const workLoc = () => { try { return window.Capacitor?.Plugins?.WorkLoc || null; } catch (e) { return null; } };
+export const bgLocAvailable = () => isNativeApp() && !!workLoc() && !isFamily();
+export const bgLocAgreed = () => !!(state.me?.locConsent?.at && !state.me.locConsent.withdrawnAt);
+export async function bgLocStatus() { try { return await Promise.resolve(workLoc().status()); } catch (e) { return null; } }
+export const bgLocAskLocation = () => Promise.resolve(workLoc().askLocation());
+export const bgLocAskBackground = () => Promise.resolve(workLoc().askBackground());
+export const bgLocOpenSettings = () => Promise.resolve(workLoc().openSettings());
+export async function bgLocStart(lang) {
+  const r = await callApi("locConsent", { agree: true, lang: lang === "af" ? "af" : "en", device: navigator.userAgent.slice(0, 80) });
+  await Promise.resolve(workLoc().start({ uid: state.user.uid, key: r.key, url: r.url || API_URL, org: ORG_ID }));
+  return r;
+}
+export async function bgLocStop() {
+  try { await Promise.resolve(workLoc()?.stop()); } catch (e) {}
+  return callApi("locConsent", { agree: false });
+}
 export function watchLocations(cb) {
   return onSnapshot(collection(db, "orgs", ORG_ID, "locations"), snap => cb(snap.docs.map(d => ({ uid: d.id, ...d.data(TS) }))), () => cb([]));
 }
