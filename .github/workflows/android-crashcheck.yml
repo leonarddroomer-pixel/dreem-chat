@@ -1,0 +1,71 @@
+# v60b: crash check. Builds the dreem Chat Android app WITH the work-phone location part (debug build), installs it on
+# a virtual Android phone, opens it and saves the crash report (crash.txt / log.txt) as the run's artifact.
+# Run it from GitHub › Actions › "Android crash check" › Run workflow. It never touches the release or the QR code.
+name: Android crash check
+on:
+  workflow_dispatch:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-app
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Android SDK licences
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+      - run: npm install --no-audit --no-fund
+      - run: npx cap add android
+      - run: cp google-services.json android/app/google-services.json
+      - name: Work-phone location – same step as the release build
+        run: |
+          J=android/app/src/main/java/com/dreemapps/teamchat
+          ls -la $J
+          mkdir -p $J
+          cp native/MainActivity.java native/WorkLocPlugin.java native/LocWorker.java $J/
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i 's#<application#<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />\n    <uses-feature android:name="android.hardware.location.gps" android:required="false" />\n\n    <application#' $M
+          G=android/app/build.gradle
+          sed -i '0,/^dependencies {/s//dependencies {\n    implementation "androidx.work:work-runtime:2.10.0"\n    implementation "com.google.android.gms:play-services-location:21.3.0"/' $G
+          cat $M
+          sed -n '/^dependencies {/,/^}/p' $G
+      - run: npx cap sync android
+      - name: Build debug APK
+        working-directory: android-app/android
+        run: ./gradlew assembleDebug --no-daemon
+      - name: Let the emulator use KVM
+        working-directory: .
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Open the app on a virtual phone and save the crash report
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          working-directory: android-app
+          script: |
+            adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+            adb logcat -c
+            adb shell monkey -p com.dreemapps.teamchat -c android.intent.category.LAUNCHER 1
+            sleep 30
+            adb logcat -d -b crash > crash.txt || true
+            adb logcat -d > log.txt || true
+            echo "===== CRASH ====="; cat crash.txt; echo "===== APP LINES ====="; grep -E "AndroidRuntime|FATAL|dreemapps|Capacitor|WorkManager" log.txt | tail -150 || true
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: crash-report
+          path: |
+            android-app/crash.txt
+            android-app/log.txt
+          retention-days: 7
