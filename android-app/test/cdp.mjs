@@ -29,5 +29,6 @@ await sleep(25000);
 await step("status after start", "window.Capacitor.Plugins.WorkLoc.status()");
 await step("store helpers", "import('./js/store.js').then(S => ({ avail: S.bgLocAvailable(), native: S.isNativeApp() }))");
 await step("stop", "window.Capacitor.Plugins.WorkLoc.stop()");
+await step("testCrash (crash reporter test – the app should close now)", "window.Capacitor.Plugins.WorkLoc.testCrash()", 5000);
 ws.close();
 process.exit(0);
