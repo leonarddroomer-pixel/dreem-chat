@@ -95,7 +95,7 @@ async function boot() {
       unsubSug = S.watchSuggestions(l => { suggestions = l; if (view.name === "chat") drawMessages(lastList); });
       if (unsubSched) unsubSched();
       unsubSched = S.watchScheduled(l => { scheduled = l; drawSchedBar(); });
-      view = { name: "home", tab: "chats" }; askNotify(); S.startLocationSharing();
+      view = { name: "home", tab: "chats" }; askNotify(); S.startLocationSharing(); if (S.bgLocAvailable()) setTimeout(bgLocCheck, 3000);
       if (new URLSearchParams(location.search).has("locate")) { history.replaceState({}, "", "./"); answerLocate(); }
       // Home-screen shortcut "Talk" (long-press the app icon on Android) opens straight into push-to-talk.
       if (new URLSearchParams(location.search).has("share")) { history.replaceState({}, "", "./"); const sh = await readShare(); if (sh && (sh.text || sh.files.length)) { view = { name: "shareTo", share: sh }; return render(); } }
@@ -129,7 +129,7 @@ function render() {
   const key = [view.name, view.tab || "", view.id || "", todoView].join("|");
   const keepTop = key === lastKey ? (document.getElementById("m")?.scrollTop || 0) : 0;
   ({ setup: drawSetup, login: drawLogin, home: drawHome, chat: drawChat, newGroup: drawNewGroup,
-     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe, vis: drawVis, involve: drawInvolve, event: drawEvent, vocab: drawVocab, repeats: drawRepeats, report: drawReport, planTeams: drawPlanTeams, planTypes: drawPlanTypes, planBlocks: drawPlanBlocks, planPerms: drawPlanPerms, planJob: drawPlanJob, planAdd: drawPlanAdd, buyPerms: drawBuyPerms, shareTo: drawShareTo, emailRules: drawEmailRules, listShare: drawListShare, instrs: drawInstrs, instr: drawInstr, instrEdit: drawInstrEdit }[view.name] || (() => {}))();
+     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe, vis: drawVis, involve: drawInvolve, event: drawEvent, vocab: drawVocab, repeats: drawRepeats, report: drawReport, planTeams: drawPlanTeams, planTypes: drawPlanTypes, planBlocks: drawPlanBlocks, planPerms: drawPlanPerms, planJob: drawPlanJob, planAdd: drawPlanAdd, buyPerms: drawBuyPerms, shareTo: drawShareTo, emailRules: drawEmailRules, listShare: drawListShare, instrs: drawInstrs, instr: drawInstr, instrEdit: drawInstrEdit, workLoc: drawWorkLoc }[view.name] || (() => {}))();
   if (keepTop) { const m2 = document.getElementById("m"); if (m2) m2.scrollTop = keepTop; }
   lastKey = key;
   drawSide();
@@ -1009,6 +1009,74 @@ async function talkRun() {
 
 // v37: print the open to-dos shown (own window, so the browser adds no address bar text). Grouped by person when
 // more than one person is in the list; tick boxes, due date, from / with, and a "Checked by" line.
+// ---------- v60: work-phone location in the background (Android app, Policy M-2) ----------
+// First time on a work phone: the agree screen (English / Afrikaans). After "I agree": allow location, then
+// "Allow all the time", and the phone's own task sends the position about every 15 min, 05:00–20:00.
+const LOC_TXT = {
+  en: { t: "📍 Work-phone location", p: "This is a company work phone. To find people when needed, for safety and to plan work, this phone shares its location with the owner and managers:",
+    l: ["about every 15 minutes, only between 05:00 and 20:00 – also when the app is closed", "only the latest position is kept – no route history", "never outside working hours and never for private matters", "you can see this setting and stop it here at any time (☰ › 📍 Work-phone location)"],
+    pol: "Work Phone Location Policy (M-2). Questions: the Information Officer, Leonard Droomer.", ok: "✅ I agree", no: "Not now", sw: "Afrikaans" },
+  af: { t: "📍 Ligging van die werksfoon", p: "Dit is 'n maatskappy-werksfoon. Om mense te kry wanneer nodig, vir veiligheid en om werk te beplan, deel hierdie foon sy ligging met die eienaar en bestuurders:",
+    l: ["omtrent elke 15 minute, slegs tussen 05:00 en 20:00 – ook wanneer die toep toe is", "slegs die laaste posisie word gehou – geen roete-geskiedenis nie", "nooit buite werksure nie en nooit vir private sake nie", "jy kan hierdie instelling enige tyd hier sien en stop (☰ › 📍 Work-phone location)"],
+    pol: "Beleid oor Ligging van Werksfone (M-2). Vrae: die Inligtingsbeampte, Leonard Droomer.", ok: "✅ Ek stem in", no: "Nie nou nie", sw: "English" }
+};
+let locLang = "en";
+async function bgLocCheck() {
+  if (!S.bgLocAvailable()) return;
+  const ss = k => { try { return sessionStorage.getItem(k); } catch (e) { return null; } }, set = k => { try { sessionStorage.setItem(k, "1"); } catch (e) {} };
+  if (S.bgLocAgreed()) {
+    const st = await S.bgLocStatus();
+    if (st && !st.running) { try { await S.bgLocStart(S.state.me.locConsent.lang); } catch (e) {} } // e.g. after reinstalling the app
+    if (st && (!st.location || !st.background) && !ss("dc-bgl-warn")) { set("dc-bgl-warn"); toast("📍 Location isn't fully allowed – ☰ › 📍 Work-phone location to fix it"); }
+    return;
+  }
+  if (ss("dc-bgl-asked")) return;
+  set("dc-bgl-asked");
+  if (view.name === "home") push({ name: "workLoc" });
+}
+async function drawWorkLoc() {
+  if (!S.bgLocAvailable()) return history.back();
+  const T = LOC_TXT[locLang], agreed = S.bgLocAgreed(), st = await S.bgLocStatus() || {};
+  const when = st.last ? new Date(st.last).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" }) : "not yet";
+  h(`<header><button id="bk">←</button><h1>${T.t}</h1></header><main class="pad">
+    <div style="text-align:right"><button class="mini" id="wlang">${T.sw}</button></div>
+    <p>${T.p}</p><ul>${T.l.map(x => `<li>${esc(x)}</li>`).join("")}</ul><p class="small">${T.pol}</p>
+    ${agreed ? `<div style="padding:10px;margin:10px 0;border:1px solid #cfe3d4;border-radius:10px;background:#f3faf5"><b>${st.running ? "ON" : "Starting…"}</b> · last sent: ${esc(when)}${st.lastResult ? " (" + esc(st.lastResult) + ")" : ""}
+      <div class="small">Agreed ${esc(S.state.me.locConsent.at ? new Date(S.tsMs(S.state.me.locConsent.at)).toLocaleDateString() : "")}</div></div>
+      ${!st.location ? `<button class="btn" id="wfix1">Allow location</button>` : ""}
+      ${st.location && !st.background ? `<button class="btn" id="wfix2">Last step: choose "Allow all the time"</button><div class="small">Without it the phone can only share while the app is open.</div>` : ""}
+      <button class="btn red" id="wstop" style="margin-top:14px">Stop sharing my location</button>`
+    : `<button class="btn" id="wok">${T.ok}</button><button class="btn sec" id="wno">${T.no}</button>`}
+    <div class="err" id="e"></div></main>`);
+  const err = t => { document.getElementById("e").textContent = t; };
+  document.getElementById("bk").onclick = () => history.back();
+  document.getElementById("wlang").onclick = () => { locLang = locLang === "en" ? "af" : "en"; drawWorkLoc(); };
+  const no = document.getElementById("wno"); if (no) no.onclick = () => history.back();
+  const askBg = async () => {
+    let s2 = await S.bgLocAskBackground().catch(() => null);
+    if (s2 && !s2.background) { toast('Choose "Allow all the time" on the next screen'); await S.bgLocOpenSettings().catch(() => {}); }
+  };
+  const ok = document.getElementById("wok");
+  if (ok) ok.onclick = async () => {
+    ok.disabled = true;
+    try {
+      const s1 = await S.bgLocAskLocation();
+      if (!s1?.location) { ok.disabled = false; err("Location is blocked for dreem Chat. Tap again and choose \"Allow\", or allow it in the phone settings."); return; }
+      await S.bgLocStart(locLang);
+      toast("Thank you – location sharing is on");
+      await askBg();
+      drawWorkLoc();
+    } catch (e) { ok.disabled = false; err(friendly(e)); }
+  };
+  const f1 = document.getElementById("wfix1"); if (f1) f1.onclick = async () => { const s1 = await S.bgLocAskLocation().catch(() => null); if (!s1?.location) await S.bgLocOpenSettings().catch(() => {}); drawWorkLoc(); };
+  const f2 = document.getElementById("wfix2"); if (f2) f2.onclick = async () => { await askBg(); drawWorkLoc(); };
+  const stop = document.getElementById("wstop");
+  if (stop) stop.onclick = async () => {
+    if (!confirm("Stop sharing this phone's location? Management will no longer see where this work phone is.")) return;
+    try { await S.bgLocStop(); toast("Location sharing stopped"); history.back(); } catch (e) { err(friendly(e)); }
+  };
+}
+
 // v59: printing. A new window + print() froze some phones (Eric, 12/12: he had to switch the phone off). On phones and
 // inside the Android app the page now opens in an overlay with "Print" and "Close", so there is always a way out;
 // on computers it still opens its own window (no address bar text on the paper).
@@ -1882,12 +1950,14 @@ function drawMe() {
     <button class="btn sec" id="mrn">${S.state.prefs.noMorning ? "📌 Morning summary in My reminders is OFF – tap to turn on" : "📌 Morning summary in My reminders is ON – tap to turn off"}</button>
     <button class="btn sec" id="hwe">${holdWeekend() ? "⏰ Weekend messages wait for Monday 07:00 – tap to turn off" : "⏰ Weekend messages go straight away – tap to hold them for Monday 07:00"}</button>
     <button class="btn sec" id="rbk">${readBack() ? "🔊 Talk button reads back – tap to turn off" : "🔇 Talk button doesn't read back – tap to turn on"}</button>
+    ${S.bgLocAvailable() ? `<button class="btn sec" id="bgl">${S.bgLocAgreed() ? "📍 Work-phone location is ON (every 15 min, 05:00–20:00) – tap for details" : "📍 Work-phone location is OFF – tap to set it up"}</button>` : ""}
     <button class="btn sec" id="sl">📍 Share my location now</button>
     <div class="small" style="margin:6px 0 10px">This is a work phone: while the app is open between 05:00 and 20:00 it shares its location with management, and managers can ask for it (see the Location Policy).</div>
     <button class="btn sec" id="up2">⟳ Update the app</button><div class="small" id="ver" style="text-align:center;margin-top:6px"></div>
     <button class="btn red" id="so">Sign out</button><div class="err" id="e"></div></main>`);
   document.getElementById("bk").onclick = () => history.back();
   const adm = document.getElementById("adm"); if (adm) adm.onclick = () => go({ name: "home", tab: "admin" });
+  const bgl = document.getElementById("bgl"); if (bgl) bgl.onclick = () => push({ name: "workLoc" });
   // v58: switch a product on or off for the whole account (owner only; the owner always keeps access).
   document.querySelectorAll("#mchat,#mclock").forEach(bt => bt.onclick = async () => {
     const k = bt.dataset.k, on = !S.hasModule(k), nm = k === "chat" ? "dreem Chat" : "dreem Clock";
