@@ -36,19 +36,8 @@ jobs:
           cp google-services.json android/app/google-services.json
           pip install --quiet --break-system-packages pillow
           python3 make_icons.py
-      - name: Work-phone location (v60) – own plugin, location permissions, libraries
-        # v60b (13/12): switched off – 1.0.17 closed straight away on start. Back on once the cause is found.
-        if: ${{ false }}
-        run: |
-          J=android/app/src/main/java/com/dreemapps/teamchat
-          mkdir -p $J
-          cp native/MainActivity.java native/WorkLocPlugin.java native/LocWorker.java $J/
-          M=android/app/src/main/AndroidManifest.xml
-          sed -i 's#<application#<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />\n    <uses-feature android:name="android.hardware.location.gps" android:required="false" />\n\n    <application#' $M
-          grep -n "LOCATION\|location" $M
-          G=android/app/build.gradle
-          sed -i '0,/^dependencies {/s//dependencies {\n    implementation "androidx.work:work-runtime:2.10.0"\n    implementation "com.google.android.gms:play-services-location:21.3.0"/' $G
-          grep -n "work-runtime\|play-services-location" $G
+      - name: App's own Android code (v61) – crash reporter + work-phone location
+        run: sh native/apply.sh
       - run: npx cap sync android
       - name: Version number (run number)
         working-directory: android-app/android
