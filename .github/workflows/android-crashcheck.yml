@@ -7,6 +7,10 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [35, 36]
     defaults:
       run:
         working-directory: android-app
@@ -49,7 +53,7 @@ jobs:
       - name: Open the app on a virtual phone and save the crash report
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
+          api-level: ${{ matrix.api }}
           arch: x86_64
           target: google_apis
           working-directory: android-app
@@ -64,7 +68,7 @@ jobs:
       - uses: actions/upload-artifact@v5
         if: always()
         with:
-          name: crash-report
+          name: crash-report-api${{ matrix.api }}
           path: |
             android-app/crash.txt
             android-app/log.txt
