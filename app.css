@@ -285,3 +285,10 @@ body.wide .fab { display:none; }
 .esum { margin-top:4px; font-size:13px; }
 .esum summary { cursor:pointer; color:#1f6b3f; }
 .dhint { margin-top:4px; background:#e8f5ea; border-radius:8px; padding:4px 8px; font-size:13px; }
+
+/* v62: looks-done to-dos inside a reminder message */
+.dtl{margin-top:6px;display:grid;gap:6px}
+.dtr{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;padding:6px 8px;border-radius:8px;background:rgba(31,95,58,.08)}
+.dtr.ok{opacity:.7}
+.dtr .mini{border:0;border-radius:14px;padding:6px 12px;margin-left:4px;background:#e7f3ee;color:var(--g);font-weight:700}
+.dtr .mini.no{background:#f1f1f1;color:#555}
