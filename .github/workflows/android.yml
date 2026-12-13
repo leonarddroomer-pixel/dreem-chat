@@ -37,6 +37,8 @@ jobs:
           pip install --quiet --break-system-packages pillow
           python3 make_icons.py
       - name: Work-phone location (v60) – own plugin, location permissions, libraries
+        # v60b (13/12): switched off – 1.0.17 closed straight away on start. Back on once the cause is found.
+        if: ${{ false }}
         run: |
           J=android/app/src/main/java/com/dreemapps/teamchat
           mkdir -p $J
