@@ -1,9 +1,17 @@
 // Service worker: keeps the app shell and Firebase SDK on the phone so the app opens instantly, even offline.
-const CACHE = "dreem-chat-v61";
+const CACHE = "dreem-chat-v62";
 const SDK = "https://www.gstatic.com/firebasejs/11.0.2/";
 const SHELL = ["./", "index.html", "app.css", "js/ui.js", "js/store.js", "js/irr.js", "js/config.js", "manifest.json", "icon.svg", "icon-192.png", "icon-512.png",
   SDK + "firebase-app.js", SDK + "firebase-auth.js", SDK + "firebase-firestore.js"];
-self.addEventListener("install", e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: "reload" })))).then(() => self.skipWaiting())));
+// v62b: never keep an EMPTY file (GitHub Pages can serve one for a moment while it swaps files – the app then opens blank).
+const full = async r => !!r && r.ok && (await r.clone().arrayBuffer()).byteLength > 0;
+self.addEventListener("install", e => e.waitUntil(caches.open(CACHE).then(async c => {
+  for (const u of SHELL) {
+    const r = await fetch(new Request(u, { cache: "reload" }));
+    if (!(await full(r))) throw new Error("empty or failed: " + u);   // install fails → the old version keeps working, retried on the next open
+    await c.put(u, r);
+  }
+}).then(() => self.skipWaiting())));
 // cache:"reload" above bypasses the browser's HTTP cache, so a new version really gets the new files.
 self.addEventListener("activate", e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE && k !== "dreem-share").map(k => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener("fetch", e => {
@@ -28,8 +36,9 @@ self.addEventListener("fetch", e => {
   if (!mine && !sdk) return; // Firestore/Auth traffic goes straight to the network
   // Cache first for speed; refresh in the background so updates arrive on the next open.
   e.respondWith(caches.open(CACHE).then(async c => {
-    const hit = await c.match(e.request, { ignoreSearch: true });
-    const net = fetch(e.request, { cache: "no-cache" }).then(r => { if (r.ok) c.put(e.request, r.clone()); return r; }).catch(() => hit);
+    let hit = await c.match(e.request, { ignoreSearch: true });
+    if (hit && !(await full(hit))) { await c.delete(e.request, { ignoreSearch: true }); hit = null; }   // v62b: drop an empty copy
+    const net = fetch(e.request, { cache: "no-cache" }).then(async r => { if (await full(r)) await c.put(e.request, r.clone()); return r; }).catch(() => hit);
     return hit || net;
   }));
 });
