@@ -1,0 +1,14 @@
+{
+  "appId": "com.dreemapps.teamchat",
+  "appName": "dreem Chat",
+  "webDir": "www",
+  "server": {
+    "url": "https://leonarddroomer-pixel.github.io/dreem-chat/",
+    "cleartext": false
+  },
+  "ios": {
+    "contentInset": "never",
+    "limitsNavigationsToAppBoundDomains": true,
+    "backgroundColor": "#ffffff"
+  }
+}
