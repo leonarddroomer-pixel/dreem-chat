@@ -439,7 +439,7 @@ export async function createTask({ chat, msgId, text, assignee, due, listId, por
   b.set(ref, {
     text: text.slice(0, 500), assignee, createdBy: uid, people: [...new Set([uid, assignee, ...inv, ...shared])], involved: inv, ...(approval ? { approval } : {}),
     due: due || "", status: "open", chatId: chat?.id || null, msgId: msgId || null, listId: listId || null,
-    portfolio: pf, private: pf === "personal" || (!!email && assignee === uid),
+    portfolio: pf, private: pf === "personal" || (!!email && assignee === uid && isOwner()),   // v64: staff email to-dos follow the "who sees whose to-dos" grid
     ...(email ? { source: "email", emailLink: String(email.link || "").slice(0, 300), emailSubject: String(email.subject || "").slice(0, 200),
       emailSummary: String(email.summary || "").slice(0, 600), emailFrom: String(email.from || "").slice(0, 200), emailThread: String(email.thread || "").slice(0, 40), emailId: String(email.gmailId || "").slice(0, 40) } : {}),
     companyId, siteId: null, block: null,
@@ -624,7 +624,7 @@ export const deleteNote = id => deleteDoc(doc(db, "orgs", ORG_ID, "notes", id));
 
 // v36: to-do suggestions from the owner's email (written by the server from the hub installer's Gmail reader).
 export function watchEmailSug(cb) {
-  if (!isOwner()) { cb([]); return () => {}; }
+  if (!isOwner() && !state.me?.emailTodos) { cb([]); return () => {}; }   // v64: also staff with email to-dos switched on
   return onSnapshot(query(collection(db, "orgs", ORG_ID, "emailSug"), where("owner", "==", state.user.uid), where("status", "==", "open")),
     snap => cb(snap.docs.map(d => ({ id: d.id, ...d.data(TS) })).sort((a, b) => tsMs(b.createdAt) - tsMs(a.createdAt))), () => cb([]));
 }
