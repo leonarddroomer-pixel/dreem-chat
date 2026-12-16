@@ -1,0 +1,53 @@
+# iPhone app (Capacitor) built in the cloud on a Mac runner – no Mac needed.
+# Stage 1 (16/12): unsigned simulator build + screenshot, to prove it compiles and opens the app.
+# Stage 2 (after Leonard's Apple Developer account): signed build uploaded to TestFlight.
+name: iOS build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['ios-app/**', '.github/workflows/ios.yml']
+jobs:
+  build:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: ios-app
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: npm install --no-audit --no-fund
+      - run: npx cap add ios
+      - name: dreem icon
+        run: |
+          python3 -m pip install --quiet --break-system-packages pillow
+          python3 make_icons.py
+      - name: App's own iPhone settings (permission texts, offline store)
+        run: sh native/apply.sh
+      - run: npx cap sync ios
+      - name: Build for the iPhone simulator (unsigned)
+        working-directory: ios-app/ios/App
+        run: |
+          xcodebuild -project App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO build | tail -30
+          ls "$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/"
+      - name: Open it on a simulator and take screenshots
+        run: |
+          APP="$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/App.app"
+          DEV=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print(next(x['udid'] for k,v in d.items() if 'iOS' in k for x in v if 'iPhone' in x['name']))")
+          xcrun simctl boot "$DEV"; xcrun simctl bootstatus "$DEV" -b
+          xcrun simctl install "$DEV" "$APP"
+          xcrun simctl launch "$DEV" com.dreemapps.teamchat
+          mkdir -p "$RUNNER_TEMP/shots"
+          sleep 25; xcrun simctl io "$DEV" screenshot "$RUNNER_TEMP/shots/after-25s.png"
+          sleep 20; xcrun simctl io "$DEV" screenshot "$RUNNER_TEMP/shots/after-45s.png"
+          xcrun simctl spawn "$DEV" log show --last 2m --predicate 'process == "App"' --style compact | tail -60 || true
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: ios-simulator-screenshots
+          path: ${{ runner.temp }}/shots
+          retention-days: 14
