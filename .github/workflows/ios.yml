@@ -9,7 +9,8 @@ on:
     paths: ['ios-app/**', '.github/workflows/ios.yml']
 jobs:
   build:
-    runs-on: macos-15
+    # 16/12: macOS arm64 runners were full (job never picked up twice) – use the Intel Mac runner.
+    runs-on: macos-15-intel
     defaults:
       run:
         working-directory: ios-app
