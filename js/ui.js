@@ -1319,12 +1319,17 @@ function drawTodo(m) {
   // v36: suggestions from the owner's email, waiting to be confirmed.
   // v66: quick picks on each card – the people I give to-dos to most + business, so ✓ Add needs no Change screen.
   const keyPeople = (() => { const c = {}; tasks.forEach(t => { if (t.createdBy === me.uid && t.assignee && t.assignee !== me.uid && S.state.staff[t.assignee]?.active) c[t.assignee] = (c[t.assignee] || 0) + 1; }); return Object.keys(c).sort((a, b) => c[b] - c[a]).slice(0, 4); })();
+  // v67: when the email came in and when the app suggested it (SAST).
+  const sugWhen = s => { const f = (ms, t) => ms ? new Date(ms).toLocaleString("en-ZA", { weekday: "short", day: "numeric", month: "short", ...(t ? { hour: "2-digit", minute: "2-digit" } : {}), timeZone: "Africa/Johannesburg" }) : "";
+    const em = Date.parse(s.date || "") || 0, sg = S.tsMs(s.createdAt), d = x => new Date(x + 7200000).toISOString().slice(0, 10);
+    return [em ? "📨 email " + f(em, 1) : "", sg && (!em || d(sg) !== d(em)) ? "💡 suggested " + f(sg, 1) : ""].filter(Boolean).join(" · "); };
   const pickOf = s => ({ assignee: s.assignee || me.uid, portfolio: s.portfolio || "", ...(sugPick[s.id] || {}) });
   const pkPeople = s => { const p = pickOf(s); return [p.assignee, ...(p.assignee === (s.assignee || me.uid) ? s.involved || [] : [])]; };
   const quick = s => { const p = pickOf(s), ppl = [...new Set([me.uid, ...keyPeople, p.assignee])].filter(u => S.state.staff[u]);
     return `<div class="es-q">${ppl.map(u => `<button class="qk${p.assignee === u ? " on" : ""}" data-qa="${s.id}" data-u="${u}">${u === me.uid ? "Me" : esc(nm(u).split(" ")[0])}</button>`).join("")}<span class="qsep"></span>${["fruit", "fire", "admin"].map(k => `<button class="qk${p.portfolio === k ? " on" : ""}" data-qp="${s.id}" data-p="${k}">${esc(S.portfolioName(k))}</button>`).join("")}</div>`; };
   const mail = taskScope === "mine" && (own || me.emailTodos) && emailSugs.length ? `<div class="sect">📧 From your email – check these (${emailSugs.length})</div>` + emailSugs.slice(0, 30).map(s => `<div class="esug">
       <div class="es-t">${esc(s.text)}</div>
+      ${sugWhen(s) ? `<div class="small es-w">${esc(sugWhen(s))}</div>` : ""}
       <div class="small">${esc(String(s.from || "").replace(/<.*>/, "").trim())} · “${esc(s.subject || "")}”${s.due ? " · by " + esc(s.due) : ""} · ${esc(S.portfolioName(s.portfolio))}${s.link ? ` · <a href="${esc(s.link)}" target="_blank" rel="noopener">open email</a>` : ""}</div>
       ${s.assignee && s.assignee !== me.uid ? `<div class="small">→ ${esc(nm(s.assignee))}${(s.involved || []).length ? " · with " + esc(s.involved.map(u => u === me.uid ? "you" : nm(u).split(" ")[0]).join(", ")) : ""} <span class="tag">rule</span></div>` : ""}
       ${s.summary ? `<details class="esum"><summary>Summary</summary><div style="white-space:pre-wrap">${esc(s.summary)}</div></details>` : ""}
