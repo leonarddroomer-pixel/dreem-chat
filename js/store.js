@@ -638,6 +638,14 @@ export async function addEmailSug(s, over = {}) {
   for (const u of over.forwardTo || []) await queueEmailFwd(s, u, over.text || s.text).catch(() => {});
   return id;
 }
+// v65: "Done" – the job was already done before it was ticked here. Keeps a record: a private to-do for me, ticked off at once (no pushes).
+export async function doneEmailSug(s) {
+  const id = await createTask({ chat: null, text: s.text, assignee: state.user.uid, due: s.due || "", listId: "", portfolio: s.portfolio || "", involved: [],
+    email: { link: s.link, subject: s.subject, summary: s.summary, from: s.from, thread: s.thread, gmailId: s.gmailId || s.id } });
+  await setTaskDone({ id, chatId: null }, true);
+  await closeEmailSug(s, "added", id);
+  return id;
+}
 // v46: forward the original email to someone (needs their email under Admin › staff). The email reader sends it.
 export async function queueEmailFwd(s, uid, text) {
   const p = state.staff[uid];
