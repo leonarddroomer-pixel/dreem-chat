@@ -218,6 +218,10 @@ body.wide .ptt { display:none; }
 .esug .es-t { font-size:16px; margin-bottom:2px; }
 .esug .es-b { display:flex; gap:6px; margin-top:6px; }
 .esug .mini.no { background:#f3f3f3; color:#666; }
+.esug .es-q { display:flex; flex-wrap:wrap; gap:5px; margin-top:6px; align-items:center; }
+.esug .es-q .qk { border:1px solid #e2d6a8; background:#fff; border-radius:14px; padding:4px 10px; font-size:13px; color:#333; cursor:pointer; }
+.esug .es-q .qk.on { background:var(--g2); border-color:var(--g2); color:#fff; font-weight:700; }
+.esug .es-q .qsep { width:8px; }
 .cbar { display:flex; align-items:center; gap:6px; padding:8px 12px; }
 .cbar .mini.on { background:var(--g2); color:#fff; }
 .cal { padding:0 10px; }
