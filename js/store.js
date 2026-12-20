@@ -346,7 +346,15 @@ export async function companies() {
 export const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD, local time
 // Portfolios (v29): the owner's to-dos are split into these. Personal is always private (only its owner sees it).
 export const PORTFOLIOS = [["fire", "dreemFIRE"], ["fruit", "dreemFRUIT"], ["admin", "Admin"], ["personal", "Personal"], ["other", "Other"]];
-export const portfolioName = p => (PORTFOLIOS.find(x => x[0] === p) || ["other", "Other"])[1];
+// v68: dreemFRUIT is split into areas. Each area is its own portfolio value (rules check it); who sees all of an
+// area is set by the owner in meta/todoAreas.see = { field: [uids], office: [...], packshed: [...] }.
+export const AREAS = [["field", "Field"], ["office", "Office"], ["packshed", "Packshed"]];
+export const isArea = p => AREAS.some(a => a[0] === p);
+export const pfMain = p => isArea(p) ? "fruit" : (p || "other");
+export const PF_ALL = [["fire", "dreemFIRE"], ["fruit", "dreemFRUIT – general"], ...AREAS.map(([k, l]) => [k, "dreemFRUIT · " + l]), ["admin", "Admin"], ["personal", "Personal"], ["other", "Other"]];
+export const portfolioName = p => isArea(p) ? "dreemFRUIT · " + AREAS.find(a => a[0] === p)[1] : (PORTFOLIOS.find(x => x[0] === p) || ["other", "Other"])[1];
+export function watchTodoAreas(cb) { return onSnapshot(doc(db, "orgs", ORG_ID, "meta", "todoAreas"), s => cb((s.exists() && s.data().see) || {}), () => cb({})); }
+export const saveTodoAreas = see => setDoc(doc(db, "orgs", ORG_ID, "meta", "todoAreas"), { see, updatedAt: serverTimestamp(), by: state.user.uid });
 export const portfolioFor = companyId => companyId === "dreemfire" ? "fire" : companyId === "dreemfruit" ? "fruit" : "other";
 // Who sees which to-dos (v29):
 // - the owner sees all; everyone sees to-dos they are part of (people: made it, it is theirs, named on it);
@@ -369,7 +377,16 @@ export function watchTasks(cb) {
       subs.push(listen(a + "/" + p, query(col, where("assignee", "==", a), where("private", "==", false), where("portfolio", "==", p))));
     all();
   }, () => { state.todoSee = {}; });
-  return () => { own(); vis(); subs.forEach(u => u()); };
+  // v68: every to-do in the dreemFRUIT areas the owner ticked me for (meta/todoAreas).
+  let asubs = [];
+  const areas = watchTodoAreas(see => {
+    asubs.forEach(u => u()); asubs = [];
+    [...parts.keys()].filter(k => k.startsWith("area/")).forEach(k => parts.delete(k));
+    state.myAreas = AREAS.map(a => a[0]).filter(a => (see[a] || []).includes(uid));
+    for (const a of state.myAreas) asubs.push(listen("area/" + a, query(col, where("portfolio", "==", a), where("private", "==", false))));
+    all();
+  });
+  return () => { own(); vis(); areas(); subs.forEach(u => u()); asubs.forEach(u => u()); };
 }
 // Owner: change a to-do's portfolio (also confirms an AI-suggested one).
 export const setTaskPortfolio = (task, p) => updateDoc(doc(db, "orgs", ORG_ID, "tasks", task.id), { portfolio: p, private: p === "personal" || task.source === "email", pfCheck: false });
