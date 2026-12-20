@@ -17,7 +17,7 @@ const ICON_CLIP = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 6.
 let unsubMsgs = null, suggestions = [], unsubSug = null, buys = [], unsubBuy = null, notes = [], unsubNotes = null;
 let replyTo = null, fwdMsg = null, ships = null, unsubShip = null, editing = null;
 // v36: email suggestions (owner) and calendar.
-let emailSugs = [], unsubEmail = null, events = [], unsubEv = null, todoView = "list", calMode = "week", calDay = null;
+let emailSugs = [], sugPick = {}, unsubEmail = null, events = [], unsubEv = null, todoView = "list", calMode = "week", calDay = null;
 // v38: Planner module (setup first; the week planner follows).
 let plan = { farms: [], teams: [], types: [], perms: {} }, unsubPlan = null, planFarm = null, planDirty = false;
 let instrs = [], unsubInstr = null; // v50: work instructions
@@ -1317,12 +1317,19 @@ function drawTodo(m) {
   const appr = S.isOwner() ? tasks.filter(t => t.status === "open" && t.approval?.state === "wait") : [];
   const apprHtml = appr.length ? `<div class="sect">⏳ To-dos waiting for your OK (${appr.length})</div>` + appr.map(t => `<div class="esug"><div><b>${esc(nm(t.createdBy))}</b> wants to give <b>${esc(t.approval.askName || nm(t.approval.ask))}</b>: ${esc(t.text)}${t.due ? ` <span class="small">(by ${esc(t.due)})</span>` : ""}</div><div class="es-b"><button class="mini" data-apy="${t.id}">✓ OK – give it</button><button class="mini no" data-apn="${t.id}">✗ No</button></div></div>`).join("") : "";
   // v36: suggestions from the owner's email, waiting to be confirmed.
+  // v66: quick picks on each card – the people I give to-dos to most + business, so ✓ Add needs no Change screen.
+  const keyPeople = (() => { const c = {}; tasks.forEach(t => { if (t.createdBy === me.uid && t.assignee && t.assignee !== me.uid && S.state.staff[t.assignee]?.active) c[t.assignee] = (c[t.assignee] || 0) + 1; }); return Object.keys(c).sort((a, b) => c[b] - c[a]).slice(0, 4); })();
+  const pickOf = s => ({ assignee: s.assignee || me.uid, portfolio: s.portfolio || "", ...(sugPick[s.id] || {}) });
+  const pkPeople = s => { const p = pickOf(s); return [p.assignee, ...(p.assignee === (s.assignee || me.uid) ? s.involved || [] : [])]; };
+  const quick = s => { const p = pickOf(s), ppl = [...new Set([me.uid, ...keyPeople, p.assignee])].filter(u => S.state.staff[u]);
+    return `<div class="es-q">${ppl.map(u => `<button class="qk${p.assignee === u ? " on" : ""}" data-qa="${s.id}" data-u="${u}">${u === me.uid ? "Me" : esc(nm(u).split(" ")[0])}</button>`).join("")}<span class="qsep"></span>${["fruit", "fire", "admin"].map(k => `<button class="qk${p.portfolio === k ? " on" : ""}" data-qp="${s.id}" data-p="${k}">${esc(S.portfolioName(k))}</button>`).join("")}</div>`; };
   const mail = taskScope === "mine" && (own || me.emailTodos) && emailSugs.length ? `<div class="sect">📧 From your email – check these (${emailSugs.length})</div>` + emailSugs.slice(0, 30).map(s => `<div class="esug">
       <div class="es-t">${esc(s.text)}</div>
       <div class="small">${esc(String(s.from || "").replace(/<.*>/, "").trim())} · “${esc(s.subject || "")}”${s.due ? " · by " + esc(s.due) : ""} · ${esc(S.portfolioName(s.portfolio))}${s.link ? ` · <a href="${esc(s.link)}" target="_blank" rel="noopener">open email</a>` : ""}</div>
       ${s.assignee && s.assignee !== me.uid ? `<div class="small">→ ${esc(nm(s.assignee))}${(s.involved || []).length ? " · with " + esc(s.involved.map(u => u === me.uid ? "you" : nm(u).split(" ")[0]).join(", ")) : ""} <span class="tag">rule</span></div>` : ""}
       ${s.summary ? `<details class="esum"><summary>Summary</summary><div style="white-space:pre-wrap">${esc(s.summary)}</div></details>` : ""}
-      ${own && [s.assignee, ...(s.involved || [])].some(u => u && u !== me.uid) ? `<label class="small"><input type="checkbox" data-esf="${s.id}"> 📧 Also forward the email to ${esc([s.assignee, ...(s.involved || [])].filter(u => u && u !== me.uid).map(u => nm(u).split(" ")[0]).join(", "))}</label>` : ""}
+      ${quick(s)}
+      ${own && pkPeople(s).some(u => u && u !== me.uid) ? `<label class="small"><input type="checkbox" data-esf="${s.id}"> 📧 Also forward the email to ${esc(pkPeople(s).filter(u => u && u !== me.uid).map(u => nm(u).split(" ")[0]).join(", "))}</label>` : ""}
       <div class="es-b"><button class="mini" data-esa="${s.id}">✓ Add</button><button class="mini" data-esd="${s.id}" title="Already done – keep it as done">✅ Done</button><button class="mini" data-esc="${s.id}">✏️ Change</button><button class="mini no" data-esn="${s.id}">✗ No</button>${own ? `<button class="mini no" data-esv="${s.id}" title="Never make to-dos from this sender">🚫 Never from sender</button>` : ""}</div></div>`).join("") : "";
   m.innerHTML = calToggle() + apprHtml + mail + (seeable.length ? `<div class="pad" style="padding-bottom:0"><select id="sc"><option value="mine">My to-do list</option>${seeable.map(u => `<option value="${u}" ${taskScope === u ? "selected" : ""}>${esc(nm(u))}'s to-dos</option>`).join("")}<option value="all" ${taskScope === "all" ? "selected" : ""}>Everyone I can see</option></select></div>` : "") +
     (showPf ? `<div class="chips pfc"><button data-pfs="all" class="${pfSel === "all" ? "on" : ""}">All</button>${S.PORTFOLIOS.map(([k, l]) => `<button data-pfs="${k}" class="${pfSel === k ? "on" : ""}">${k === "personal" ? "🔒 " : ""}${l}</button>`).join("")}${toCheck ? `<button data-pfs="check" class="${pfSel === "check" ? "on" : ""} chk">To check (${toCheck})</button>` : ""}</div>` : "") +
@@ -1342,18 +1349,21 @@ function drawTodo(m) {
   document.getElementById("tpr").onclick = () => printTodos(open, taskScope === "mine" ? "My to-do list" : taskScope === "all" ? "Everyone's to-dos" : (S.state.staff[taskScope]?.name || "") + "'s to-dos");
   const sugOf = id => emailSugs.find(x => x.id === id);
   m.querySelectorAll("[data-esa]").forEach(b => b.onclick = async () => {
-    const s = sugOf(b.dataset.esa), fw = m.querySelector(`[data-esf="${s.id}"]`)?.checked;
+    const s = sugOf(b.dataset.esa), fw = m.querySelector(`[data-esf="${s.id}"]`)?.checked, p = pickOf(s), inv = pkPeople(s).slice(1);
+    const over = { assignee: p.assignee, portfolio: p.portfolio, involved: inv, ...(fw ? { forwardTo: [p.assignee, ...inv].filter(u => u && u !== me.uid) } : {}) };
     b.disabled = true;
-    try { await S.addEmailSug(s, fw ? { forwardTo: [s.assignee, ...(s.involved || [])].filter(u => u && u !== me.uid) } : {}); toast(fw ? "Added – the email will be forwarded" : "Added to the to-do list"); } catch (e) { toast(friendly(e)); b.disabled = false; }
+    try { await S.addEmailSug(s, over); delete sugPick[s.id]; toast(p.assignee !== me.uid && !fw ? "Added for " + nm(p.assignee).split(" ")[0] : fw ? "Added – the email will be forwarded" : "Added to the to-do list"); } catch (e) { toast(friendly(e)); b.disabled = false; }
   });
-  m.querySelectorAll("[data-esd]").forEach(b => b.onclick = async () => { b.disabled = true; try { await S.doneEmailSug(sugOf(b.dataset.esd)); toast("Marked done – it is under Done"); } catch (e) { toast(friendly(e)); b.disabled = false; } });
+  m.querySelectorAll("[data-esd]").forEach(b => b.onclick = async () => { b.disabled = true; try { const s = sugOf(b.dataset.esd); await S.doneEmailSug({ ...s, portfolio: pickOf(s).portfolio }); toast("Marked done – it is under Done"); } catch (e) { toast(friendly(e)); b.disabled = false; } });
   m.querySelectorAll("[data-esv]").forEach(b => b.onclick = async () => {
     const s = sugOf(b.dataset.esv), addr = S.emailAddr(s.from);
     if (!confirm(`Never make to-dos from ${addr}? (Change it under ☰ › 📧 Email rules)`)) return;
     try { await S.addEmailRule({ from: addr, action: "never" }); await S.closeEmailSug(s, "no"); toast("Rule saved – no more to-dos from " + addr); } catch (e) { toast(friendly(e)); }
   });
   m.querySelectorAll("[data-esn]").forEach(b => b.onclick = async () => { try { await S.closeEmailSug(sugOf(b.dataset.esn), "no"); } catch (e) { toast(friendly(e)); } });
-  m.querySelectorAll("[data-esc]").forEach(b => b.onclick = () => { const s = sugOf(b.dataset.esc); push({ name: "newTask", tab: "todo", text: s.text, due: s.due || "", portfolio: s.portfolio || "", emailSugId: s.id, assignee: s.assignee || "", involved: s.involved || [] }); });
+  m.querySelectorAll("[data-esc]").forEach(b => b.onclick = () => { const s = sugOf(b.dataset.esc), p = pickOf(s); push({ name: "newTask", tab: "todo", text: s.text, due: s.due || "", portfolio: p.portfolio, emailSugId: s.id, assignee: p.assignee === me.uid ? "" : p.assignee, involved: pkPeople(s).slice(1) }); });
+  m.querySelectorAll("[data-qa]").forEach(b => b.onclick = () => { const s = sugOf(b.dataset.qa); sugPick[s.id] = { ...pickOf(s), assignee: b.dataset.u }; render(); });
+  m.querySelectorAll("[data-qp]").forEach(b => b.onclick = () => { const s = sugOf(b.dataset.qp); sugPick[s.id] = { ...pickOf(s), portfolio: b.dataset.p }; render(); });
   m.querySelectorAll("[data-rpl]").forEach(b => b.onclick = () => replyToTask(tasks.find(x => x.id === b.dataset.rpl)));
   m.querySelectorAll("[data-dhy]").forEach(b => b.onclick = async () => { const t = tasks.find(x => x.id === b.dataset.dhy); try { await S.setTaskDone(t, true); undoBar("Done ✓ " + t.text.slice(0, 40), () => S.setTaskDone(t, false)); } catch (e) { toast(friendly(e)); } });
   m.querySelectorAll("[data-dhn]").forEach(b => b.onclick = async () => { try { await S.clearDoneHint(tasks.find(x => x.id === b.dataset.dhn)); } catch (e) { toast(friendly(e)); } });
