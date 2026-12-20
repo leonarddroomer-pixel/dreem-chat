@@ -129,7 +129,7 @@ function render() {
   const key = [view.name, view.tab || "", view.id || "", todoView].join("|");
   const keepTop = key === lastKey ? (document.getElementById("m")?.scrollTop || 0) : 0;
   ({ setup: drawSetup, login: drawLogin, home: drawHome, chat: drawChat, newGroup: drawNewGroup,
-     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe, vis: drawVis, involve: drawInvolve, event: drawEvent, vocab: drawVocab, repeats: drawRepeats, report: drawReport, planTeams: drawPlanTeams, planTypes: drawPlanTypes, planBlocks: drawPlanBlocks, planPerms: drawPlanPerms, planJob: drawPlanJob, planAdd: drawPlanAdd, buyPerms: drawBuyPerms, shareTo: drawShareTo, emailRules: drawEmailRules, listShare: drawListShare, instrs: drawInstrs, instr: drawInstr, instrEdit: drawInstrEdit, workLoc: drawWorkLoc }[view.name] || (() => {}))();
+     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe, vis: drawVis, areas: drawAreas, involve: drawInvolve, event: drawEvent, vocab: drawVocab, repeats: drawRepeats, report: drawReport, planTeams: drawPlanTeams, planTypes: drawPlanTypes, planBlocks: drawPlanBlocks, planPerms: drawPlanPerms, planJob: drawPlanJob, planAdd: drawPlanAdd, buyPerms: drawBuyPerms, shareTo: drawShareTo, emailRules: drawEmailRules, listShare: drawListShare, instrs: drawInstrs, instr: drawInstr, instrEdit: drawInstrEdit, workLoc: drawWorkLoc }[view.name] || (() => {}))();
   if (keepTop) { const m2 = document.getElementById("m"); if (m2) m2.scrollTop = keepTop; }
   lastKey = key;
   drawSide();
@@ -240,11 +240,12 @@ function drawHome() {
     });
   } else if (tab === "admin") {
     const all = Object.values(S.state.staff).sort((a, b) => a.name.localeCompare(b.name));
-    m.innerHTML = `<div class="pad"><button class="btn" id="add">Add a person</button><button class="btn sec" id="vis">👁 Who sees whose to-dos</button><button class="btn sec" id="bpa">🛒 Who may use which buy list</button><button class="btn sec" id="mds">⟳ Sync responsibilities from Master Data</button></div><div class="sect">Staff (${all.length})</div>` +
+    m.innerHTML = `<div class="pad"><button class="btn" id="add">Add a person</button><button class="btn sec" id="vis">👁 Who sees whose to-dos</button><button class="btn sec" id="tar">🏷 dreemFRUIT areas – who sees what</button><button class="btn sec" id="bpa">🛒 Who may use which buy list</button><button class="btn sec" id="mds">⟳ Sync responsibilities from Master Data</button></div><div class="sect">Staff (${all.length})</div>` +
       all.map(p => `<div class="row" data-u="${p.uid}"><div class="av">${esc(initials(p.name))}</div><div class="t"><div class="n">${esc(p.name)}${p.active ? "" : '<span class="tag">inactive</span>'}</div>
         <div class="s">${esc(p.staffId)} · ${esc(p.role)}${p.canCreateGroups ? " · can create groups" : ""} · ${esc((p.companyIds || []).join(", "))}</div></div></div>`).join("");
     document.getElementById("add").onclick = () => push({ name: "addStaff", tab });
     document.getElementById("vis").onclick = () => push({ name: "vis", tab });
+    document.getElementById("tar").onclick = () => push({ name: "areas", tab });
     document.getElementById("bpa").onclick = () => push({ name: "buyPerms", tab });
     document.getElementById("mds").onclick = async ev => {
       ev.target.disabled = true; toast("Reading the Master Data sheet…");
@@ -1283,6 +1284,8 @@ function drawTodo(m) {
   const showPf = own && taskScope === "mine";
   const pfOf = t => t.portfolio || "other";
   if (showPf && pfSel === "check") scoped = scoped.filter(t => t.pfCheck && t.status === "open");
+  else if (showPf && pfSel === "fruit") scoped = scoped.filter(t => S.pfMain(pfOf(t)) === "fruit");
+  else if (showPf && pfSel === "fruitgen") scoped = scoped.filter(t => pfOf(t) === "fruit");
   else if (showPf && pfSel !== "all") scoped = scoped.filter(t => pfOf(t) === pfSel);
   const toCheck = own ? tasks.filter(t => t.assignee === me.uid && t.pfCheck && t.status === "open").length : 0;
   if (listSel === "none") scoped = scoped.filter(t => !t.listId);
@@ -1304,13 +1307,13 @@ function drawTodo(m) {
     const late = t.status === "open" && t.due && t.due < td, who = S.state.staff[t.assignee]?.name || "", by = S.state.staff[t.createdBy]?.name || "";
     const inv = (t.involved || []).map(u => u === me.uid ? "you" : (S.state.staff[u]?.name || "?").split(" ")[0]);
     return `<div class="check task ${late ? "late" : ""} ${t.status}"><input type="checkbox" data-tk="${t.id}" ${t.status === "done" ? "checked" : ""} ${S.canTick(t) ? "" : 'disabled title="Only the responsible person can tick this off"'}>
-      <div style="flex:1"><div>${esc(t.text)}</div>${t.approval?.state === "wait" ? `<div class="small" style="color:#8a4b0f">⏳ Waiting for ${esc((S.state.staff[S.ownerUid()]?.name || "the owner").split(" ")[0])}'s OK – for ${esc(t.approval.askName || "")}</div>` : t.approval?.state === "no" ? `<div class="small" style="color:#b4540a">✗ Not approved</div>` : ""}<div class="small">${t.listId && listSel === "all" ? `<span class="tag" style="margin:0 4px 0 0">${esc(listName(t.listId))}</span>` : ""}${t.due === td ? "Today" : late ? "Overdue · " + esc(t.due) : esc(t.due)}${t.assignee !== me.uid ? " · for " + esc(who) : ""}${t.createdBy !== me.uid ? " · from " + esc(by) : ""}${inv.length ? " · with " + esc(inv.join(", ")) : ""}${t.emailLink && (t.assignee === me.uid || S.isOwner()) ? ` · <a href="${esc(t.emailLink)}" target="_blank" rel="noopener">📧 email</a>` : ""}${t.status === "open" && t.createdBy !== t.assignee ? (t.ackAt ? ' · <span class="seen">✓ seen</span>' : ' · <span class="unseen">not seen yet</span>') : ""}</div>
+      <div style="flex:1"><div>${esc(t.text)}${S.isArea(t.portfolio) ? `<span class="tag">${esc(S.AREAS.find(a => a[0] === t.portfolio)[1])}</span>` : ""}</div>${t.approval?.state === "wait" ? `<div class="small" style="color:#8a4b0f">⏳ Waiting for ${esc((S.state.staff[S.ownerUid()]?.name || "the owner").split(" ")[0])}'s OK – for ${esc(t.approval.askName || "")}</div>` : t.approval?.state === "no" ? `<div class="small" style="color:#b4540a">✗ Not approved</div>` : ""}<div class="small">${t.listId && listSel === "all" ? `<span class="tag" style="margin:0 4px 0 0">${esc(listName(t.listId))}</span>` : ""}${t.due === td ? "Today" : late ? "Overdue · " + esc(t.due) : esc(t.due)}${t.assignee !== me.uid ? " · for " + esc(who) : ""}${t.createdBy !== me.uid ? " · from " + esc(by) : ""}${inv.length ? " · with " + esc(inv.join(", ")) : ""}${t.emailLink && (t.assignee === me.uid || S.isOwner()) ? ` · <a href="${esc(t.emailLink)}" target="_blank" rel="noopener">📧 email</a>` : ""}${t.status === "open" && t.createdBy !== t.assignee ? (t.ackAt ? ' · <span class="seen">✓ seen</span>' : ' · <span class="unseen">not seen yet</span>') : ""}</div>
         ${t.emailSummary ? `<details class="esum"><summary>📧 About the email</summary><div class="small">${esc(String(t.emailFrom || "").replace(/<.*>/, "").trim())}${t.emailSubject ? " · “" + esc(t.emailSubject) + "”" : ""}</div><div style="white-space:pre-wrap">${esc(t.emailSummary)}</div></details>` : ""}
         ${t.status === "open" && t.doneHint && S.canTick(t) ? `<div class="dhint">✅ Looks done – you replied on the email${t.doneHint.replied ? " (" + esc(t.doneHint.replied) + ")" : ""}. <button class="mini" data-dhy="${t.id}">Tick off</button>${S.isOwner() ? `<button class="mini no" data-dhn="${t.id}">Not yet</button>` : ""}</div>` : ""}</div>
       ${t.status === "open" && t.assignee === me.uid && t.createdBy !== me.uid && !t.ackAt ? `<button class="mini" data-ack="${t.id}">Got it</button>` : ""}
       ${(t.people || []).some(u => u !== me.uid) ? `<button class="mini rpl" data-rpl="${t.id}" title="Reply about this to-do">💬</button>` : ""}
       ${t.status === "open" && S.canTick(t) && !t.private ? `<button class="mini rpl" data-inv="${t.id}" title="${S.isOwner() ? "Change this to-do (words, who, date, who else)" : "Who else is involved"}">${S.isOwner() ? "✏️" : "👥"}</button>` : ""}
-      ${showPf && t.status === "open" ? `<div class="pfbox ${t.pfCheck ? "chk" : ""}">${t.pfCheck ? '<span class="small">AI:</span>' : ""}<select data-pf="${t.id}" title="Portfolio">${S.PORTFOLIOS.map(([k, l]) => `<option value="${k}" ${pfOf(t) === k ? "selected" : ""}>${l}</option>`).join("")}</select>${t.pfCheck ? `<button class="mini" data-pfok="${t.id}" title="Yes, this portfolio">✓</button>` : ""}</div>` : ""}</div>`;
+      ${showPf && t.status === "open" ? `<div class="pfbox ${t.pfCheck ? "chk" : ""}">${t.pfCheck ? '<span class="small">AI:</span>' : ""}<select data-pf="${t.id}" title="Portfolio">${S.PF_ALL.map(([k, l]) => `<option value="${k}" ${pfOf(t) === k ? "selected" : ""}>${l}</option>`).join("")}</select>${t.pfCheck ? `<button class="mini" data-pfok="${t.id}" title="Yes, this portfolio">✓</button>` : ""}</div>` : ""}</div>`;
   };
   const nm = u => S.state.staff[u]?.name || "?";
   // v48: to-dos family / outside people gave staff – waiting for the owner's OK.
@@ -1326,7 +1329,7 @@ function drawTodo(m) {
   const pickOf = s => ({ assignee: s.assignee || me.uid, portfolio: s.portfolio || "", ...(sugPick[s.id] || {}) });
   const pkPeople = s => { const p = pickOf(s); return [p.assignee, ...(p.assignee === (s.assignee || me.uid) ? s.involved || [] : [])]; };
   const quick = s => { const p = pickOf(s), ppl = [...new Set([me.uid, ...keyPeople, p.assignee])].filter(u => S.state.staff[u]);
-    return `<div class="es-q">${ppl.map(u => `<button class="qk${p.assignee === u ? " on" : ""}" data-qa="${s.id}" data-u="${u}">${u === me.uid ? "Me" : esc(nm(u).split(" ")[0])}</button>`).join("")}<span class="qsep"></span>${["fruit", "fire", "admin"].map(k => `<button class="qk${p.portfolio === k ? " on" : ""}" data-qp="${s.id}" data-p="${k}">${esc(S.portfolioName(k))}</button>`).join("")}</div>`; };
+    return `<div class="es-q">${ppl.map(u => `<button class="qk${p.assignee === u ? " on" : ""}" data-qa="${s.id}" data-u="${u}">${u === me.uid ? "Me" : esc(nm(u).split(" ")[0])}</button>`).join("")}<span class="qsep"></span>${[...S.AREAS.map(a => a[0]), "fruit", "fire", "admin"].map(k => `<button class="qk${p.portfolio === k ? " on" : ""}" data-qp="${s.id}" data-p="${k}">${esc(S.isArea(k) ? S.AREAS.find(a => a[0] === k)[1] : S.portfolioName(k))}</button>`).join("")}</div>`; };
   const mail = taskScope === "mine" && (own || me.emailTodos) && emailSugs.length ? `<div class="sect">📧 From your email – check these (${emailSugs.length})</div>` + emailSugs.slice(0, 30).map(s => `<div class="esug">
       <div class="es-t">${esc(s.text)}</div>
       ${sugWhen(s) ? `<div class="small es-w">${esc(sugWhen(s))}</div>` : ""}
@@ -1337,7 +1340,8 @@ function drawTodo(m) {
       ${own && pkPeople(s).some(u => u && u !== me.uid) ? `<label class="small"><input type="checkbox" data-esf="${s.id}"> 📧 Also forward the email to ${esc(pkPeople(s).filter(u => u && u !== me.uid).map(u => nm(u).split(" ")[0]).join(", "))}</label>` : ""}
       <div class="es-b"><button class="mini" data-esa="${s.id}">✓ Add</button><button class="mini" data-esd="${s.id}" title="Already done – keep it as done">✅ Done</button><button class="mini" data-esc="${s.id}">✏️ Change</button><button class="mini no" data-esn="${s.id}">✗ No</button>${own ? `<button class="mini no" data-esv="${s.id}" title="Never make to-dos from this sender">🚫 Never from sender</button>` : ""}</div></div>`).join("") : "";
   m.innerHTML = calToggle() + apprHtml + mail + (seeable.length ? `<div class="pad" style="padding-bottom:0"><select id="sc"><option value="mine">My to-do list</option>${seeable.map(u => `<option value="${u}" ${taskScope === u ? "selected" : ""}>${esc(nm(u))}'s to-dos</option>`).join("")}<option value="all" ${taskScope === "all" ? "selected" : ""}>Everyone I can see</option></select></div>` : "") +
-    (showPf ? `<div class="chips pfc"><button data-pfs="all" class="${pfSel === "all" ? "on" : ""}">All</button>${S.PORTFOLIOS.map(([k, l]) => `<button data-pfs="${k}" class="${pfSel === k ? "on" : ""}">${k === "personal" ? "🔒 " : ""}${l}</button>`).join("")}${toCheck ? `<button data-pfs="check" class="${pfSel === "check" ? "on" : ""} chk">To check (${toCheck})</button>` : ""}</div>` : "") +
+    (showPf ? `<div class="chips pfc"><button data-pfs="all" class="${pfSel === "all" ? "on" : ""}">All</button>${S.PORTFOLIOS.map(([k, l]) => `<button data-pfs="${k}" class="${pfSel === k || (k === "fruit" && (S.isArea(pfSel) || pfSel === "fruitgen")) ? "on" : ""}">${k === "personal" ? "🔒 " : ""}${l}</button>`).join("")}${toCheck ? `<button data-pfs="check" class="${pfSel === "check" ? "on" : ""} chk">To check (${toCheck})</button>` : ""}</div>` : "") +
+    (showPf && (pfSel === "fruit" || pfSel === "fruitgen" || S.isArea(pfSel)) ? `<div class="chips pfc pfa">${[["fruit", "All dreemFRUIT"], ...S.AREAS, ["fruitgen", "General"]].map(([k, l]) => `<button data-pfs="${k}" class="${pfSel === k ? "on" : ""}">${l}</button>`).join("")}</div>` : "") +
     `<div class="chips"><button data-ls="all" class="${listSel === "all" ? "on" : ""}">All</button>${lists.map(l => `<button data-ls="${l.id}" class="${listSel === l.id ? "on" : ""}">${esc(l.name)}</button>`).join("")}<button data-ls="none" class="${listSel === "none" ? "on" : ""}">No list</button>${shipChip()}${S.canCreateGroups() ? `<button id="nl">＋ New list</button>` : ""}${S.isOwner() && lists.some(l => l.id === listSel) ? `<button id="lsh" title="Who else sees this list">👥 Share “${esc(listName(listSel))}”${(lists.find(l => l.id === listSel).shareWith || []).length ? ` (${lists.find(l => l.id === listSel).shareWith.length})` : ""}</button>` : ""}</div>` +
     `<div class="pad tdbar" style="padding-bottom:4px;padding-top:4px"><button class="btn sec" id="nt" style="margin-top:6px">＋ New to-do</button><button class="btn sec" id="tpr" title="Print this list">🖨 Print</button><button class="btn sec" id="trp" title="To-dos that come back every week or month">🔁 Repeating</button></div>` +
     `<div class="sect">Open (${open.length})</div>` + (openHtml() || `<div class="pad small">Nothing open. Tap a message in a chat to add it here.</div>`) +
@@ -1380,7 +1384,7 @@ function drawTodo(m) {
     const t = tasks.find(x => x.id === b.dataset.pfok);
     try { await S.setTaskPortfolio(t, t.portfolio || "other"); } catch (e) { toast(friendly(e)); }
   });
-  document.getElementById("nt").onclick = () => push({ name: "newTask", tab: "todo", text: "", listId: ["all", "none"].includes(listSel) ? "" : listSel, portfolio: showPf && !["all", "check"].includes(pfSel) ? pfSel : "" });
+  document.getElementById("nt").onclick = () => push({ name: "newTask", tab: "todo", text: "", listId: ["all", "none"].includes(listSel) ? "" : listSel, portfolio: showPf && !["all", "check", "fruitgen"].includes(pfSel) ? pfSel : showPf && pfSel === "fruitgen" ? "fruit" : "" });
   m.querySelectorAll("[data-ls]").forEach(b => b.onclick = () => { listSel = b.dataset.ls; render(); });
   const nl = document.getElementById("nl");
   if (nl) nl.onclick = async () => {
@@ -1546,7 +1550,8 @@ function drawNewTask() {
     ${fam && me.giveTodos ? `<div class="small" style="margin-top:6px">A to-do for anyone other than you or ${esc(S.state.staff[own]?.name || "the owner")} first goes to ${esc((S.state.staff[own]?.name || "the owner").split(" ")[0])} for an OK.</div>` : ""}
     <label>Responsible – one person who owns the outcome</label><select id="ta">${people.map(p => `<option value="${p.uid}" ${p.uid === other ? "selected" : ""}>${esc(p.uid === me.uid ? "Me (" + p.name + ")" : p.name)}</option>`).join("")}</select>
     <label>Also involved (optional) – they see it, get told and can reply</label><div class="invl" id="ti">${people.map(p => `<label class="chk"><input type="checkbox" value="${p.uid}" ${(view.involved || []).includes(p.uid) ? "checked" : ""}>${esc(p.uid === me.uid ? "Me" : p.name.split(" ")[0])}</label>`).join("")}</div>
-    ${S.isOwner() ? `<label>Portfolio</label><select id="tp"><option value="">Auto (from the business)</option>${S.PORTFOLIOS.map(([k, l]) => `<option value="${k}" ${view.portfolio === k ? "selected" : ""}>${l}${k === "personal" ? " – only you see it (your own to-dos)" : ""}</option>`).join("")}</select>` : ""}
+    ${!S.isOwner() && !fam ? `<label>dreemFRUIT area (optional)</label><select id="tp"><option value="">None / not dreemFRUIT</option>${S.AREAS.map(([k, l]) => `<option value="${k}" ${view.portfolio === k ? "selected" : ""}>${l}</option>`).join("")}</select>` : ""}
+    ${S.isOwner() ? `<label>Portfolio</label><select id="tp"><option value="">Auto (from the business)</option>${S.PF_ALL.map(([k, l]) => `<option value="${k}" ${view.portfolio === k ? "selected" : ""}>${l}${k === "personal" ? " – only you see it (your own to-dos)" : ""}</option>`).join("")}</select>` : ""}
     <label>List</label><select id="tl"><option value="">No list</option>${lists.map(l => `<option value="${l.id}" ${view.listId === l.id ? "selected" : ""}>${esc(l.name)}</option>`).join("")}</select>
     <label>Repeat</label><select id="rp"><option value="">Just once</option><option value="workday">Every working day</option><option value="weekly">Every week</option><option value="monthly">Every month on a date</option><option value="monthEnd">Last working day of the month</option><option value="yearly">Every year</option></select>
     <div id="rpo" hidden><div id="rpw"><label>Day</label><select id="rpd"></select></div><div id="rpm"><label>Month</label><select id="rpmo">${["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"].map((x, i) => `<option value="${i + 1}">${x}</option>`).join("")}</select></div>
@@ -1684,6 +1689,28 @@ function drawVis() {
   };
 }
 let visDirty = false;
+// v68: who sees ALL the to-dos of each dreemFRUIT area (Field / Office / Packshed). Anyone may still give a to-do
+// to an area; they then see only the ones they are part of. You (owner) always see everything.
+let areaSee = null, unsubAreas = null, areaDirty = false;
+function drawAreas() {
+  if (!S.isOwner()) return go({ name: "home", tab: "todo" });
+  if (!unsubAreas) unsubAreas = S.watchTodoAreas(g => { areaSee = g; if (view.name === "areas" && !areaDirty) drawAreas(); });
+  const ppl = Object.values(S.state.staff).filter(p => p.active && p.role !== "owner" && p.kind !== "family").sort((a, b) => a.name.localeCompare(b.name));
+  const g = areaSee || {};
+  h(`<header><button id="bk">←</button><h1>dreemFRUIT areas</h1></header><main>
+    <div class="pad small">Tick who sees <b>all</b> the to-dos in each area. Anyone can still give a to-do to any area – they then only see the ones they made or are part of. You always see everything; 🔒 private to-dos (Personal, your own email ones) stay private.</div>
+    <div class="visw"><table class="vis"><thead><tr><th>Sees all →</th>${S.AREAS.map(([, l]) => `<th>${l}</th>`).join("")}</tr></thead>
+    <tbody>${ppl.map(p => `<tr><th>${esc(p.name)}${p.role === "manager" ? '<div class="small">manager</div>' : ""}</th>${S.AREAS.map(([k]) => `<td><input type="checkbox" data-u="${p.uid}" data-a="${k}" ${(g[k] || []).includes(p.uid) ? "checked" : ""}></td>`).join("")}</tr>`).join("")}</tbody></table></div>
+    <div class="pad"><button class="btn" id="as">Save</button><div class="small" id="amsg"></div></div></main>`);
+  document.getElementById("bk").onclick = () => { areaDirty = false; history.back(); };
+  const box = document.querySelector(".vis");
+  box.addEventListener("change", () => { areaDirty = true; document.getElementById("amsg").textContent = "Not saved yet"; });
+  document.getElementById("as").onclick = async ev => {
+    ev.target.disabled = true;
+    const see = Object.fromEntries(S.AREAS.map(([k]) => [k, [...box.querySelectorAll(`input[data-a="${k}"]:checked`)].map(i => i.dataset.u)]));
+    try { await S.saveTodoAreas(see); areaDirty = false; toast("Saved – it applies straight away"); drawAreas(); } catch (e) { toast(friendly(e)); ev.target.disabled = false; }
+  };
+}
 
 // ---------- buy list ----------
 // v41: several lists; what a person may do depends on their level on that list (S.buyLevel).
@@ -2824,7 +2851,7 @@ function drawPlanGrid(pb, f, r) {
   const bud = r.history ? mhBudget(f, days, rows, have) : null;
   const pfs = [["fruit", "dreemFRUIT"], ["fire", "dreemFIRE"], ["mine", "Mine – all"], ["all", "Everyone's"]];
   const linked = new Set(pjobs.map(j => j.todoId).filter(Boolean));
-  const todos = tasks.filter(t => t.status !== "done" && !linked.has(t.id) && (planTodoPf === "all" || (planTodoPf === "mine" ? t.assignee === S.state.me.uid : t.portfolio === planTodoPf)))
+  const todos = tasks.filter(t => t.status !== "done" && !linked.has(t.id) && (planTodoPf === "all" || (planTodoPf === "mine" ? t.assignee === S.state.me.uid : S.pfMain(t.portfolio) === planTodoPf)))
     .sort((a, b) => String(a.due || "9").localeCompare(String(b.due || "9"))).slice(0, 60);
   const cols = `grid-template-columns:120px repeat(${days.length},minmax(0,1fr)) minmax(0,1.1fr)`;
   let html = `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px">
