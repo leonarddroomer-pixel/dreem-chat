@@ -2336,6 +2336,7 @@ function drawPlan(m) {
   histOK = !!(r.history || S.isManager()); ensureActs(f, r);
   if (!planSub) planSub = wide() && r.plan ? "grid" : "week";
   if (planSub === "grid" && !wide()) planSub = "week";
+  healPlanDone(r);   // v70: before roll-over, so finished to-dos don't roll on
   if (r.plan) rollOver(f);
   const subs = [...(wide() && r.view ? [["grid", "Week planner"]] : []), ["week", "My week"], ["list", "Job list"], ...(r.history || r.report ? [["hours", "Hours & report"]] : []), ["setup", "Setup"], ["instr", "📘 Instructions"]];
   m.innerHTML = `<div class="pad" style="padding-bottom:0"><div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px"><h2 style="margin:0">Planner</h2>${farmPick() || `<span class="small" style="margin-left:8px">${esc(f.name)}</span>`}</div></div>
@@ -2778,6 +2779,19 @@ function nextWork(d, f) {
 // v43: then, per team, later jobs that no longer fit (more people needed than the team has) move on one working day
 // at a time (at most 10), so the week stays doable. Jobs already started, done or "when there is time" never move.
 // A note goes into the person's own "📌 My reminders" chat with what moved and which days are still too full.
+// v70: a planner job made from a to-do is done when its to-do was ticked off anywhere (to-do list, hub, email
+// reminder). Mark those jobs done here, so they leave the plan and never roll over.
+const healedPJ = new Set();
+function healPlanDone(r) {
+  if (!r.tick && !r.plan) return;
+  for (const j of pjobs) {
+    if (j.status === "done" || !j.todoId || healedPJ.has(j.id)) continue;
+    const t = tasks.find(x => x.id === j.todoId);
+    if (!t || t.status !== "done") continue;
+    healedPJ.add(j.id); j.status = "done"; j.progress = 4;
+    S.setPlanProgress(j, 4).catch(() => healedPJ.delete(j.id));
+  }
+}
 async function rollOver(f) {
   const key = S.today() + "|" + f.id + "|" + pjobs.length;
   if (rolledKey === key || !pjobs.length) return;
@@ -2822,7 +2836,7 @@ function miniCard(j, f, r, mach) {
   const where = j.allBlocks ? "All blocks" : (j.blocks || []).join(", ");
   const done = j.status === "done", prog = j.progress ? ["", "¼", "½", "¾", "✓"][j.progress] : "";
   return `<div class="pgc" ${r.plan ? `draggable="true" data-drag="job:${j.id}"` : ""} data-pj="${j.id}" title="${esc(j.title)}" style="background:#fff;border:1px solid ${j.rolled && !done ? "#e0a96d" : "#dfe6e0"};border-radius:8px;padding:5px 7px;margin-bottom:5px;cursor:pointer;font-size:12px;line-height:1.3;${done ? "opacity:.55" : ""}">
-    <div style="display:flex;gap:4px;align-items:center"><span style="font-size:10px;font-weight:600;padding:1px 6px;border-radius:10px;background:${col[0]};color:${col[1]};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%">${esc(t?.label || "Job")}</span>${prog ? `<b style="margin-left:auto;color:#1f6b3f">${prog}</b>` : ""}</div>
+    <div style="display:flex;gap:4px;align-items:center"><span style="font-size:10px;font-weight:600;padding:1px 6px;border-radius:10px;background:${col[0]};color:${col[1]};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%">${esc(t?.label || "Job")}</span>${prog ? `<b style="margin-left:auto;color:#1f6b3f">${prog}</b>` : ""}${r.tick ? `<button data-pdone="${j.id}" title="${done ? "Done – click to open it again" : "Mark done"}" aria-label="${done ? "Open again" : "Mark done"}" style="margin-left:${prog ? "4px" : "auto"};flex:0 0 auto;width:22px;height:22px;padding:0;border-radius:6px;border:1px solid #1f6b3f;background:${done ? "#1f6b3f" : "#fff"};color:${done ? "#fff" : "#1f6b3f"};font-weight:700;cursor:pointer;line-height:1">✓</button>` : ""}</div>
     <div style="font-weight:700;margin-top:2px">${j.series ? `<span title="Repeating job">🔁</span> ` : ""}${esc(j.title)}${instrFor(j) ? ` <span data-pi="${instrFor(j).id}" title="Open the work instruction" style="cursor:pointer">📘</span>` : ""}</div>
     ${mach && mach.length ? `<select data-pm="${j.id}" ${r.plan ? "" : "disabled"} aria-label="Tractor" style="font-size:11px;padding:1px 3px;margin:2px 0;max-width:100%;${j.machine ? "" : "color:#8a4b0f"}"><option value="">🚜 which tractor?</option>${[...new Set([...mach, ...(j.machine ? [j.machine] : [])])].map(m => `<option ${m === j.machine ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>` : j.machine ? `<div style="font-size:11px">🚜 ${esc(j.machine)}</div>` : ""}
     <div style="color:#4a5a50">${[where && where !== j.title ? where : "", j.people ? j.people + " ppl" : "", (j.len || 1) > 1 ? j.len + " days" : "", e?.days && r.history ? "≈" + Math.round(e.mh) + " MH" : ""].filter(Boolean).map(esc).join(" · ")}${j.rolled && !done ? ` · <span style="color:#b4540a">rolled on</span>` : ""}</div></div>`;
@@ -2961,6 +2975,18 @@ function drawPlanGrid(pb, f, r) {
       <div class="foot">Checked by: ______________________ &nbsp; Printed ${new Date().toLocaleString("en-ZA")}</div>`);
   };
   pb.querySelectorAll("[data-pj]").forEach(e => e.onclick = () => r.plan && push({ name: "planJob", tab: "plan", jobId: e.dataset.pj }));
+  // v70: ✓ on each card = done (or open again) without leaving the week view; a linked to-do follows.
+  pb.querySelectorAll("[data-pdone]").forEach(b => b.onclick = async e => {
+    e.stopPropagation();
+    const j = pjobs.find(x => x.id === b.dataset.pdone); if (!j) return;
+    const nd = j.status !== "done"; b.disabled = true;
+    try {
+      await S.setPlanProgress(j, nd ? 4 : 0);
+      const t = j.todoId && tasks.find(x => x.id === j.todoId);
+      if (t && nd !== (t.status === "done")) await S.setTaskDone(t, nd).catch(() => {});
+      toast(nd ? "Done ✓" : "Open again");
+    } catch (err) { toast(friendly(err)); b.disabled = false; }
+  });
   const qa = document.getElementById("pgqa");
   if (qa) {
     const q = document.getElementById("pgq");
