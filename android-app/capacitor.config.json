@@ -3,7 +3,7 @@
   "appName": "dreem Chat",
   "webDir": "www",
   "server": {
-    "url": "https://leonarddroomer-pixel.github.io/dreem-chat/",
+    "url": "https://chat.dreemapp.com/",
     "cleartext": false
   },
   "android": {
