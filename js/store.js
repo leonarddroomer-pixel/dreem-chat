@@ -915,15 +915,44 @@ async function storage() {
   return { ...storageMod, st: storageMod.getStorage(app) };
 }
 // Photos are shrunk on the phone first (longest side 1600 px, JPEG) so they send fast on farm signal.
-export async function shrinkPhoto(file) {
+export async function shrinkPhoto(file, max = 1600, q = 0.75) {
   const img = await createImageBitmap(file).catch(() => null);
   if (!img) return { blob: file, w: 0, h: 0 };
-  const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+  const k = Math.min(1, max / Math.max(img.width, img.height));
   const c = document.createElement("canvas"); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
   c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-  const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.75));
+  const blob = await new Promise(r => c.toBlob(r, "image/jpeg", q));
   return { blob: blob && blob.size < file.size ? blob : file, w: c.width, h: c.height };
 }
+// v71: 📥 File it – the owner and managers send photos / documents with a note (what must happen with it) to the
+// hub's "Files to sort" inbox. fileIn/{id} {by, byName, biz fruit|fire, note, files [{url, name, type, size}],
+// status wait|saved|error, at}. The hub installer collects them every 10 minutes (server fileInGet / fileInDone)
+// and a daily Claude task files them by the note. Photos stay separate JPGs, sharper than chat photos (2400 px).
+export const canFileIn = () => isManager();
+export async function sendFileIn({ biz, note, files }, onProgress) {
+  if (!files.length) throw new Error("Add a photo or a file first.");
+  const uid = state.user.uid, ref = doc(collection(db, "orgs", ORG_ID, "fileIn")), out = [];
+  const { st, ref: sref, uploadBytesResumable, getDownloadURL } = await storage();
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i], img = /^image\//.test(f.type || "");
+    const blob = img ? (await shrinkPhoto(f, 2400, 0.82)).blob : f;
+    if (blob.size > MAX_FILE) throw new Error(`${f.name || "That file"} is too big (max 20 MB).`);
+    const name = img ? `photo-${i + 1}.jpg` : (f.name || "file").replace(/[^\w.\- ]/g, "_").slice(0, 80);
+    const type = img ? "image/jpeg" : (f.type || "application/octet-stream");
+    const r = sref(st, `orgs/${ORG_ID}/filein/${uid}/${ref.id}-${i + 1}-${name}`);
+    const task = uploadBytesResumable(r, blob, { contentType: type });
+    await new Promise((res, rej) => task.on("state_changed", s => onProgress && onProgress((i + s.bytesTransferred / s.totalBytes) / files.length), rej, res));
+    out.push({ url: await getDownloadURL(r), name, type, size: blob.size });
+  }
+  await setDoc(ref, { by: uid, byName: state.me.name, biz: biz === "fire" ? "fire" : "fruit", note: String(note || "").trim().slice(0, 2000), files: out, status: "wait", at: serverTimestamp() });
+  return ref.id;
+}
+export function watchFileIn(cb) {
+  return onSnapshot(query(collection(db, "orgs", ORG_ID, "fileIn"), where("by", "==", state.user.uid)),
+    s => cb(s.docs.map(d => ({ id: d.id, ...d.data(TS) })).sort((a, b) => tsMs(b.at) - tsMs(a.at)).slice(0, 8)), () => cb([]));
+}
+// Spoken note → text (server AI). audio = base64 without the data: prefix.
+export const transcribeNote = (audio, mime) => callApi("transcribe", { audio, mime });
 // kind: "image" or "file". onProgress(0..1). Caption goes in text.
 export async function sendAttachment(chat, file, kind, caption = "", onProgress, reply = null) {
   const uid = state.user.uid;
