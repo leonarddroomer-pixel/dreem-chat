@@ -129,7 +129,7 @@ function render() {
   const key = [view.name, view.tab || "", view.id || "", todoView].join("|");
   const keepTop = key === lastKey ? (document.getElementById("m")?.scrollTop || 0) : 0;
   ({ setup: drawSetup, login: drawLogin, home: drawHome, chat: drawChat, newGroup: drawNewGroup,
-     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe, vis: drawVis, areas: drawAreas, involve: drawInvolve, event: drawEvent, vocab: drawVocab, repeats: drawRepeats, report: drawReport, planTeams: drawPlanTeams, planTypes: drawPlanTypes, planBlocks: drawPlanBlocks, planPerms: drawPlanPerms, planJob: drawPlanJob, planAdd: drawPlanAdd, buyPerms: drawBuyPerms, shareTo: drawShareTo, emailRules: drawEmailRules, listShare: drawListShare, instrs: drawInstrs, instr: drawInstr, instrEdit: drawInstrEdit, workLoc: drawWorkLoc }[view.name] || (() => {}))();
+     info: drawInfo, forward: drawForward, map: drawMap, newTask: drawNewTask, newBuy: drawNewBuy, note: drawNote, addStaff: drawAddStaff, editStaff: drawEditStaff, me: drawMe, vis: drawVis, areas: drawAreas, involve: drawInvolve, event: drawEvent, vocab: drawVocab, repeats: drawRepeats, report: drawReport, planTeams: drawPlanTeams, planTypes: drawPlanTypes, planBlocks: drawPlanBlocks, planPerms: drawPlanPerms, planJob: drawPlanJob, planAdd: drawPlanAdd, buyPerms: drawBuyPerms, shareTo: drawShareTo, emailRules: drawEmailRules, listShare: drawListShare, instrs: drawInstrs, instr: drawInstr, instrEdit: drawInstrEdit, workLoc: drawWorkLoc, fileIn: drawFileIn }[view.name] || (() => {}))();
   if (keepTop) { const m2 = document.getElementById("m"); if (m2) m2.scrollTop = keepTop; }
   lastKey = key;
   drawSide();
@@ -1343,7 +1343,7 @@ function drawTodo(m) {
     (showPf ? `<div class="chips pfc"><button data-pfs="all" class="${pfSel === "all" ? "on" : ""}">All</button>${S.PORTFOLIOS.map(([k, l]) => `<button data-pfs="${k}" class="${pfSel === k || (k === "fruit" && (S.isArea(pfSel) || pfSel === "fruitgen")) ? "on" : ""}">${k === "personal" ? "🔒 " : ""}${l}</button>`).join("")}${toCheck ? `<button data-pfs="check" class="${pfSel === "check" ? "on" : ""} chk">To check (${toCheck})</button>` : ""}</div>` : "") +
     (showPf && (pfSel === "fruit" || pfSel === "fruitgen" || S.isArea(pfSel)) ? `<div class="chips pfc pfa">${[["fruit", "All dreemFRUIT"], ...S.AREAS, ["fruitgen", "General"]].map(([k, l]) => `<button data-pfs="${k}" class="${pfSel === k ? "on" : ""}">${l}</button>`).join("")}</div>` : "") +
     `<div class="chips"><button data-ls="all" class="${listSel === "all" ? "on" : ""}">All</button>${lists.map(l => `<button data-ls="${l.id}" class="${listSel === l.id ? "on" : ""}">${esc(l.name)}</button>`).join("")}<button data-ls="none" class="${listSel === "none" ? "on" : ""}">No list</button>${shipChip()}${S.canCreateGroups() ? `<button id="nl">＋ New list</button>` : ""}${S.isOwner() && lists.some(l => l.id === listSel) ? `<button id="lsh" title="Who else sees this list">👥 Share “${esc(listName(listSel))}”${(lists.find(l => l.id === listSel).shareWith || []).length ? ` (${lists.find(l => l.id === listSel).shareWith.length})` : ""}</button>` : ""}</div>` +
-    `<div class="pad tdbar" style="padding-bottom:4px;padding-top:4px"><button class="btn sec" id="nt" style="margin-top:6px">＋ New to-do</button><button class="btn sec" id="tpr" title="Print this list">🖨 Print</button><button class="btn sec" id="trp" title="To-dos that come back every week or month">🔁 Repeating</button></div>` +
+    `<div class="pad tdbar" style="padding-bottom:4px;padding-top:4px"><button class="btn sec" id="nt" style="margin-top:6px">＋ New to-do</button><button class="btn sec" id="tpr" title="Print this list">🖨 Print</button><button class="btn sec" id="trp" title="To-dos that come back every week or month">🔁 Repeating</button>${S.canFileIn() ? `<button class="btn sec" id="tfi" title="Photo or document to the hub's Files to sort inbox">📥 File it</button>` : ""}</div>` +
     `<div class="sect">Open (${open.length})</div>` + (openHtml() || `<div class="pad small">Nothing open. Tap a message in a chat to add it here.</div>`) +
     (involvedIn.length ? `<div class="sect">Involved – someone else is responsible (${involvedIn.length})</div>` + involvedIn.map(row).join("") : "") +
     (done.length ? `<div class="sect">Done</div>` + done.map(row).join("") : "");
@@ -1355,6 +1355,7 @@ function drawTodo(m) {
   m.querySelectorAll("[data-apy]").forEach(b => b.onclick = async () => { b.disabled = true; try { await S.approveTask(tOf(b.dataset.apy), true); toast("Given – they have been told"); } catch (e) { toast(friendly(e)); b.disabled = false; } });
   m.querySelectorAll("[data-apn]").forEach(b => b.onclick = async () => { b.disabled = true; try { await S.approveTask(tOf(b.dataset.apn), false); toast("Not given"); } catch (e) { toast(friendly(e)); b.disabled = false; } });
   document.getElementById("trp").onclick = () => push({ name: "repeats", tab: "todo" });
+  const tfi = document.getElementById("tfi"); if (tfi) tfi.onclick = () => push({ name: "fileIn", tab: "todo" });
   document.getElementById("tpr").onclick = () => printTodos(open, taskScope === "mine" ? "My to-do list" : taskScope === "all" ? "Everyone's to-dos" : (S.state.staff[taskScope]?.name || "") + "'s to-dos");
   const sugOf = id => emailSugs.find(x => x.id === id);
   m.querySelectorAll("[data-esa]").forEach(b => b.onclick = async () => {
@@ -1689,6 +1690,89 @@ function drawVis() {
   };
 }
 let visDirty = false;
+// v71: 📥 File it – photos / documents + a typed or spoken note → the hub's "Files to sort" inbox (owner + managers).
+let fiFiles = [], fiBiz = null, fiList = [], unsubFi = null, fiRec = null, fiNote = "";
+function drawFileIn() {
+  if (!S.canFileIn()) return go({ name: "home", tab: "todo" });
+  if (!unsubFi) unsubFi = S.watchFileIn(l => { fiList = l; if (view.name === "fileIn") fiDrawList(); });
+  if (!fiBiz) fiBiz = (S.state.me.companyIds || []).includes("dreemfire") && !(S.state.me.companyIds || []).includes("dreemfruit") ? "fire" : "fruit";
+  h(`<header><button id="bk">←</button><h1>📥 File it</h1></header><main class="pad">
+    <div class="small">Take photos of a document (or pick files) and say what must happen with it. It goes to the hub's "Files to sort" inbox, and Claude files it by your note every day.</div>
+    <label style="display:block;margin-top:10px">Which business</label>
+    <div class="chips">${[["fruit", "dreemFRUIT"], ["fire", "dreemFIRE"]].map(([k, l]) => `<button data-fb="${k}" class="${fiBiz === k ? "on" : ""}">${l}</button>`).join("")}</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">
+      <label class="btn sec" style="margin:0">📷 Take photo<input type="file" accept="image/*" capture="environment" id="fcam" hidden></label>
+      <label class="btn sec" style="margin:0">📎 Choose files<input type="file" multiple accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx,.csv" id="fpick" hidden></label>
+    </div>
+    <div id="fthumbs" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+    <label style="display:block;margin-top:10px">What must happen with it?</label>
+    <textarea id="fnote" rows="4" style="width:100%" placeholder="e.g. FNB loan statement – file under Finance and update the loans sheet">${esc(fiNote)}</textarea>
+    <div style="display:flex;gap:8px;align-items:center;margin-top:6px"><button class="btn sec" id="fmic" style="margin:0">🎤 Speak the note</button><span class="small" id="fmics"></span></div>
+    <button class="btn" id="fsend" style="margin-top:12px">Send to the hub inbox</button><div class="small" id="fmsg"></div>
+    <div class="sect" style="margin-top:14px">Sent recently</div><div id="flist"></div></main>`);
+  document.getElementById("bk").onclick = () => { fiStopRec(true); history.back(); };
+  document.querySelectorAll("[data-fb]").forEach(b => b.onclick = () => { fiBiz = b.dataset.fb; document.querySelectorAll("[data-fb]").forEach(x => x.classList.toggle("on", x === b)); });
+  const note = document.getElementById("fnote"); note.oninput = () => { fiNote = note.value; };
+  const add = inp => { fiFiles.push(...inp.files); inp.value = ""; fiThumbs(); };
+  document.getElementById("fcam").onchange = e => add(e.target);
+  document.getElementById("fpick").onchange = e => add(e.target);
+  document.getElementById("fmic").onclick = () => fiRec ? fiStopRec(false) : fiStartRec();
+  document.getElementById("fsend").onclick = async ev => {
+    const msg = document.getElementById("fmsg");
+    if (!fiFiles.length) return toast("Take a photo or choose a file first.");
+    if (!fiNote.trim()) return toast("Say what must happen with it (type or 🎤).");
+    ev.target.disabled = true;
+    try {
+      await S.sendFileIn({ biz: fiBiz, note: fiNote, files: fiFiles }, p => { msg.textContent = `Sending… ${Math.round(p * 100)}%`; });
+      fiFiles = []; fiNote = ""; toast("Sent – it will be in the hub inbox within 10 minutes"); drawFileIn();
+    } catch (e) { msg.textContent = ""; toast(friendly(e)); ev.target.disabled = false; }
+  };
+  fiThumbs(); fiDrawList();
+}
+function fiThumbs() {
+  const box = document.getElementById("fthumbs"); if (!box) return;
+  box.innerHTML = fiFiles.map((f, i) => `<div style="position:relative;width:76px;height:76px;border:1px solid #dfe6e0;border-radius:8px;overflow:hidden;background:#f5f7f5;display:flex;align-items:center;justify-content:center;font-size:11px;text-align:center">
+    ${/^image\//.test(f.type) ? `<img src="${URL.createObjectURL(f)}" style="width:100%;height:100%;object-fit:cover" alt="">` : `📄<br>${esc((f.name || "file").slice(0, 18))}`}
+    <button data-frm="${i}" aria-label="Remove" style="position:absolute;top:2px;right:2px;width:22px;height:22px;border-radius:11px;border:0;background:#0009;color:#fff;padding:0">✕</button></div>`).join("")
+    + (fiFiles.length ? `<div class="small" style="align-self:center">${fiFiles.length} file${fiFiles.length > 1 ? "s" : ""}</div>` : "");
+  box.querySelectorAll("[data-frm]").forEach(b => b.onclick = () => { fiFiles.splice(+b.dataset.frm, 1); fiThumbs(); });
+}
+function fiDrawList() {
+  const box = document.getElementById("flist"); if (!box) return;
+  const st = x => x.status === "saved" ? "✅ In the hub inbox" : x.status === "error" ? "⚠️ " + esc(x.error || "Could not save") : "⏳ On its way to the hub";
+  box.innerHTML = fiList.length ? fiList.map(x => `<div class="pad" style="border-bottom:1px solid #eef2ef;padding:8px 0">
+    <div>${esc(x.note || "(no note)")}</div><div class="small">${x.biz === "fire" ? "dreemFIRE" : "dreemFRUIT"} · ${(x.files || []).length} file${(x.files || []).length === 1 ? "" : "s"} · ${st(x)}${x.at ? " · " + new Date(S.tsMs(x.at)).toLocaleString("en-ZA", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : ""}</div></div>`).join("")
+    : `<div class="small">Nothing sent yet.</div>`;
+}
+async function fiStartRec() {
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast("This phone can't record here – type the note instead.");
+  let stream; try { stream = await getMic(); } catch (e) { return toast("Microphone blocked. Allow the microphone for this app in the phone settings."); }
+  const type = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4", "audio/webm"].find(t => MediaRecorder.isTypeSupported(t)) || "";
+  const mr = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 24000 } : { audioBitsPerSecond: 24000 });
+  const chunks = [], t0 = Date.now();
+  fiRec = { mr, cancel: false, tick: setInterval(() => { const s = document.getElementById("fmics"); if (s) s.textContent = `● Recording ${Math.round((Date.now() - t0) / 1000)} s – tap again to stop`; if (Date.now() - t0 > 120000) fiStopRec(false); }, 500) };
+  const btn = document.getElementById("fmic"); if (btn) btn.textContent = "⏹ Stop";
+  mr.ondataavailable = e => e.data.size && chunks.push(e.data);
+  mr.onstop = async () => {
+    releaseMic(); const r = fiRec; clearInterval(r?.tick); fiRec = null;
+    const b = document.getElementById("fmic"), s = document.getElementById("fmics");
+    if (b) b.textContent = "🎤 Speak the note";
+    if (!r || r.cancel || !chunks.length) { if (s) s.textContent = ""; return; }
+    if (s) s.textContent = "Writing it down…";
+    try {
+      const blob = new Blob(chunks, { type: mr.mimeType || type || "audio/webm" });
+      const data = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(",")[1]); fr.readAsDataURL(blob); });
+      const out = await S.transcribeNote(data, blob.type);
+      const t = String(out?.text || "").trim();
+      if (!t) { if (s) s.textContent = "Didn't catch that – try again or type it."; return; }
+      fiNote = (fiNote.trim() ? fiNote.trim() + " " : "") + t;
+      const n = document.getElementById("fnote"); if (n) n.value = fiNote;
+      if (s) s.textContent = "✓ Added – check and change it if needed.";
+    } catch (e) { if (s) s.textContent = ""; toast(friendly(e)); }
+  };
+  mr.start();
+}
+function fiStopRec(cancel) { if (!fiRec) return; fiRec.cancel = cancel; try { fiRec.mr.stop(); } catch (e) {} }
 // v68: who sees ALL the to-dos of each dreemFRUIT area (Field / Office / Packshed). Anyone may still give a to-do
 // to an area; they then see only the ones they are part of. You (owner) always see everything.
 let areaSee = null, unsubAreas = null, areaDirty = false;
