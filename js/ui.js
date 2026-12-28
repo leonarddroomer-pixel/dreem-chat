@@ -1750,14 +1750,20 @@ async function fiStartRec() {
   const type = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4", "audio/webm"].find(t => MediaRecorder.isTypeSupported(t)) || "";
   const mr = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 24000 } : { audioBitsPerSecond: 24000 });
   const chunks = [], t0 = Date.now();
-  fiRec = { mr, cancel: false, tick: setInterval(() => { const s = document.getElementById("fmics"); if (s) s.textContent = `● Recording ${Math.round((Date.now() - t0) / 1000)} s – tap again to stop`; if (Date.now() - t0 > 120000) fiStopRec(false); }, 500) };
+  // v72: measure the loudness while recording – a recording with no speech is never sent (the AI would make words up).
+  let ac = null, an = null, buf = null;
+  try { ac = new (window.AudioContext || window.webkitAudioContext)(); an = ac.createAnalyser(); an.fftSize = 1024; ac.createMediaStreamSource(stream).connect(an); buf = new Float32Array(an.fftSize); } catch (e) { ac = null; }
+  fiRec = { mr, cancel: false, peak: ac ? 0 : 1, ac,
+    lvl: ac ? setInterval(() => { an.getFloatTimeDomainData(buf); let s2 = 0; for (const v of buf) s2 += v * v; const rms = Math.sqrt(s2 / buf.length); if (fiRec && rms > fiRec.peak) fiRec.peak = rms; }, 100) : 0,
+    tick: setInterval(() => { const s = document.getElementById("fmics"); if (s) s.textContent = `● Recording ${Math.round((Date.now() - t0) / 1000)} s – tap again to stop`; if (Date.now() - t0 > 120000) fiStopRec(false); }, 500) };
   const btn = document.getElementById("fmic"); if (btn) btn.textContent = "⏹ Stop";
   mr.ondataavailable = e => e.data.size && chunks.push(e.data);
   mr.onstop = async () => {
-    releaseMic(); const r = fiRec; clearInterval(r?.tick); fiRec = null;
+    releaseMic(); const r = fiRec; clearInterval(r?.tick); clearInterval(r?.lvl); try { r?.ac?.close(); } catch (e) {} fiRec = null;
     const b = document.getElementById("fmic"), s = document.getElementById("fmics");
     if (b) b.textContent = "🎤 Speak the note";
     if (!r || r.cancel || !chunks.length) { if (s) s.textContent = ""; return; }
+    if (r.peak < 0.02) { if (s) s.textContent = "Didn't hear anything – try again closer to the phone, or type it."; return; }
     if (s) s.textContent = "Writing it down…";
     try {
       const blob = new Blob(chunks, { type: mr.mimeType || type || "audio/webm" });
