@@ -17,6 +17,16 @@ service firebase.storage {
       allow create: if allowed(orgId, chatId) && request.resource.size < 20 * 1024 * 1024;
       allow update, delete: if false;
     }
+    // v71: 📥 File it – owner/managers upload photos/documents for the hub inbox under their own uid. The hub installer
+    // downloads them with the file's download link (token), so nobody else needs read access.
+    match /orgs/{orgId}/filein/{uid}/{file} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow create: if request.auth != null && request.auth.uid == uid
+        && firestore.exists(/databases/(default)/documents/orgs/$(orgId)/staff/$(request.auth.uid))
+        && staff(orgId).active == true && staff(orgId).role in ['owner', 'manager']
+        && request.resource.size < 20 * 1024 * 1024;
+      allow update, delete: if false;
+    }
     match /chats/{chatId}/{file} {
       allow read: if allowed('dreem', chatId);
       allow write: if false;
